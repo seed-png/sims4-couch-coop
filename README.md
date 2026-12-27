@@ -10,3 +10,13 @@ Split-screen for two players on one PC, each with their own controller. Work in 
 Tested so far on one PC only, with the Steam version.
 
 This is a fan project, not connected to EA or Maxis. No game files are included.
+
+There is no installer yet, so there are no setup steps for players either. Both come with the first release.
+
+## Helping
+
+Improvements are welcome, see [CONTRIBUTING.md](CONTRIBUTING.md). If you work with an AI agent, let it read [AGENTS.md](AGENTS.md) first.
+
+---
+
+From the maker of [PortalOwl](https://portalowl.com), a remote play app for Android.
