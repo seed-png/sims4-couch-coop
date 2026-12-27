@@ -1,0 +1,600 @@
+"""Couch co-op, the part inside The Sims 4's own Python: tells the picture part where both Sims are and does what the players choose."""
+import mmap, struct, sys, time, traceback, os, re, math, json
+MEMORY = os.path.join(os.environ['USERPROFILE'], 'SimsCouch', 'players.json')
+import clock, services
+SIZE = 1 << 17
+MENU, ASK, ROOM = 4096, 65536, 16384     # texts to the screen, orders from the controllers, room for each player
+
+PAGE = ''        # address of the mod's GitHub page, once there is one
+
+class Words:
+    """the game's own texts"""
+    def __init__(self):
+        self.b, self.n = b'', 0
+        self.load()
+    def load(self):
+        try:
+            with open(os.path.join(os.environ['USERPROFILE'], 'SimsCouch', 'words.bin'), 'rb') as f: self.b = f.read()
+            self.n = struct.unpack_from('<I', self.b)[0]
+        except OSError: pass
+    def get(self, key):
+        a, b = 0, self.n
+        while a < b:
+            m = (a + b) // 2
+            k, at = struct.unpack_from('<II', self.b, 4 + m * 8)
+            if k == key:
+                at += 4 + self.n * 8
+                return self.b[at:self.b.index(b'\0', at)].decode('utf8', 'replace')
+            if k < key: a = m + 1
+            else: b = m
+        return ''
+    PRONOUN = {'subjective': ('he', 'she'), 'objective': ('him', 'her'), 'possessivedependent': ('his', 'her'), 'possessiveindependent': ('his', 'hers'), 'reflexive': ('himself', 'herself')}
+    def say(self, s, deep=0):
+        if s is None or deep > 5: return ''
+        t, tok = self.get(s.hash), s.tokens
+        def one(m):
+            g, i, what = m.group(1), int(m.group(2)), m.group(3)
+            if i >= len(tok): return ''
+            k = tok[i]
+            if g: return what if (g == 'F') == bool(k.is_female) else ''
+            w = what.lower()
+            if k.type == 1:
+                if 'pronoun' in w:
+                    for n, v in self.PRONOUN.items():
+                        if n in w: return v[bool(k.is_female)]
+                if 'last' in w: return k.last_name
+                if 'full' in w or w == 'simname': return ('%s %s' % (k.first_name, k.last_name)).strip()
+                return k.first_name
+            if k.type == 2: return self.say(k.text_string, deep + 1)
+            if k.type == 3: return k.raw_text
+            if k.type == 4: return ('\u00a7' if 'money' in w else '') + format(int(k.number) if k.number == int(k.number) else round(k.number, 1), ',')
+            if k.type == 5: return k.custom_name or self.get(k.custom_description if 0 else k.catalog_name_key)
+            return ''
+        t = re.sub(r'\{([MF]?)(\d+)\.([^{}]*)\}', one, t)
+        # one or many: {S0.Egg}{P0.Eggs}
+        def many(m):
+            i = int(m.group(2) or 0)
+            one_ = i < len(tok) and tok[i].type == 4 and tok[i].number == 1
+            return m.group(3) if (m.group(1) == 'S') == (one_ or i >= len(tok) or tok[i].type != 4) else ''
+        t = re.sub(r'\{([SP])(\d*)\.([^{}]*)\}', many, t)
+        return re.sub(r'<[^>]*>', '', t).replace('\\n', ' ').replace('\n', ' ').replace('\t', ' ').strip()
+
+class Couch:
+    def __init__(self):
+        path = os.path.join(os.environ['USERPROFILE'], 'SimsCouch', 'page.bin')
+        with open(path, 'ab') as f:
+            if f.tell() < SIZE: f.write(bytes(SIZE - f.tell()))
+        with open(path, 'r+b') as f: self.m = mmap.mmap(f.fileno(), SIZE)
+        self.sims = [0, 0]            # who each player has now
+        self.house, self.kept = 0, [0, 0]
+        self.said = False
+        self.zone = 0
+        self.later = {}               # what Sims who are away shall do once back
+        self.own = [0, 0]             # who they chose
+        self.seen = [0, 0]
+        self.sent = [None, None]
+        self.words = Words()
+        self.menu = [None, None]      # what is open: a Menu
+        self.hover = ['', '']
+        self.state = ['', '']
+        self.note = [('', 0), ('', 0)]
+        self.asks = [None, None]
+        self.aim = [None, None]       # the thing under each pointer
+        self.jump = ['', '']
+        self.big = None               # a window only the game itself can show
+        self.n = 0
+        self.errors = 0
+        self.seen = [struct.unpack_from('<I', self.m, ASK + p * ROOM)[0] for p in (0, 1)]
+        for p in (0, 1): struct.pack_into('<I', self.m, 8 + p * 4, self.seen[p])     # old orders count as read
+
+    # --- who plays whom
+    def household(self):
+        h = services.active_household()
+        return [s for s in h.instanced_sims_gen() if s.is_selectable] if h else []
+    def sim(self, p):
+        for s in self.household():
+            if s.sim_id == self.sims[p]: return s
+    def memory(self):
+        try:
+            with open(MEMORY) as f: return json.load(f)
+        except Exception: return {}
+    def choose(self):
+        z = services.current_zone_id()
+        if z != self.zone: self.zone, self.menu, self.aim, self.asks, self.big = z, [None, None], [None, None], [None, None], None
+        have = self.household()
+        ids = [s.sim_id for s in have]
+        was = self.sims[0]
+        if not ids: return
+        c = services.client_manager().get_first_client()
+        h = services.active_household()
+        if self.house != h.id:
+            # who played whom here the last time
+            self.house = h.id
+            family = [i.sim_id for i in h.sim_info_gen()]
+            self.own = [i if i in family else 0 for i in self.memory().get(str(h.id), [0, 0])]
+            self.kept = list(self.own)
+        if not self.own[0]:
+            self.own[0] = c.active_sim.sim_id if c and c.active_sim in have else ids[0]
+        if not self.own[1] or self.own[1] == self.own[0]:
+            self.own[1] = next((i for i in ids if i != self.own[0]), 0)
+        if self.own != self.kept:
+            self.kept = list(self.own)
+            m = self.memory(); m[str(h.id)] = self.own
+            with open(MEMORY, 'w') as f: json.dump(m, f)
+        # Each keeps their own Sim, also while it is away. Two players never share one; switching is up to them.
+        for p in (0, 1):
+            now = self.own[p] if self.own[p] in ids else 0
+            if now != self.sims[p]: self.sims[p], self.menu[p], self.aim[p], self.hover[p] = now, None, None, ''
+        if self.sims[0] != was and self.sims[0] and c: c.set_active_sim_by_id(self.sims[0])
+
+    # --- the shared page
+    def where(self):
+        for p in (0, 1):
+            s = self.sim(p)
+            if s is None: struct.pack_into('<4fiI', self.m, 16 + p * 32, 0, 0, 0, 0, 0, 0); continue
+            t, f = s.position, s.forward
+            struct.pack_into('<4fiI', self.m, 16 + p * 32, t.x, t.y, t.z, math.atan2(f.x, f.z), s.level, 1)
+            h = self.head(s)
+            struct.pack_into('<3f', self.m, 128 + p * 16, h[0], h[1], h[2])
+        self.n += 1
+        struct.pack_into('<I', self.m, 0, self.n)
+    def head(self, s):
+        """the top of the Sim's head, also when sitting or lying"""
+        t = s.position
+        try:
+            import sims4.hash_util
+            j = s.get_joint_transform_for_joint(sims4.hash_util.hash32('b__Head__')).translation
+            if abs(j.x - t.x) < 2 and abs(j.z - t.z) < 2 and 0.1 < j.y - t.y < 2.5: return (j.x, j.y + 0.22, j.z)
+        except Exception: pass
+        return (t.x, t.y + (1.0 if getattr(s.sim_info, 'is_child', False) else 1.75), t.z)
+    def show(self, p, text):
+        """text for player p's half of the screen"""
+        if text == self.sent[p]: return
+        self.sent[p] = text
+        b = text.encode('utf8')[:ROOM - 16]
+        at = MENU + p * ROOM
+        n = struct.unpack_from('<I', self.m, at)[0]
+        struct.pack_into('<I', self.m, at, n + 1 | 1)          # odd = being written
+        self.m[at + 8:at + 8 + len(b)] = b
+        struct.pack_into('<I', self.m, at + 4, len(b))
+        struct.pack_into('<I', self.m, at, (n + 1 | 1) + 1)
+    def asked(self, p):
+        """the orders since last time: one a line"""
+        at = ASK + p * ROOM
+        n, l = struct.unpack_from('<II', self.m, at)
+        if n == self.seen[p] or n & 1: return []
+        t = bytes(self.m[at + 8:at + 8 + l]).decode('utf8', 'replace')
+        if struct.unpack_from('<I', self.m, at)[0] != n: return []
+        self.seen[p] = n
+        struct.pack_into('<I', self.m, 8 + p * 4, n)            # read
+        return t.split('\n')
+
+    # --- pointing at things
+    def ground(self, sim, a, d):
+        """where the pointer's line meets the floor the Sim is on"""
+        import terrain
+        y, p = sim.position.y, None
+        for _ in range(4):
+            if d[1] > -0.02: return None
+            t = (y - a[1]) / d[1]
+            p = (a[0] + d[0] * t, y, a[2] + d[2] * t)
+            try: y = terrain.get_terrain_height(p[0], p[2], sim.routing_surface)
+            except Exception: break
+        return p
+    def pointed(self, p, w):
+        """the thing (or None) and the place on the floor under the pointer"""
+        import sims4.math
+        sim = self.sim(p) or self.helper(p)
+        if sim is None: return None, None
+        v = [float(x) for x in w[:6]]
+        a, d = v[:3], v[3:]
+        floor = self.ground(sim, a, d)
+        if floor is None: return None, None
+        near = []
+        for o in services.object_manager().values():
+            if o.is_hidden() or not o.visible_to_client: continue
+            q = o.position
+            if q is None: continue
+            # nearest pass of the line to the upright middle of the thing
+            tall = 1.75 if o.is_sim else 0.0
+            if o.is_sim and o.sim_info.is_toddler_or_younger: tall = 0.9
+            x, z = q.x - a[0], q.z - a[2]
+            flat = d[0] * d[0] + d[2] * d[2]
+            along = (x * d[0] + z * d[2]) / flat
+            side = abs(x * d[2] - z * d[0]) / math.sqrt(flat)
+            if along <= 0 or side > 3.5: continue
+            y = a[1] + d[1] * along - q.y           # the line's height over the thing's foot when it passes
+            if o.is_sim:
+                if side < 0.32 and -0.15 < y < tall + 0.15: near.append((along - 0.4, side, o))
+                continue
+            f = o.footprint_polygon
+            if f:
+                # does the line go through the block over the footprint? try a few heights, highest first
+                for h in (1.1, 0.8, 0.5, 0.2, 0.05):
+                    t = (q.y + h - a[1]) / d[1]
+                    if f.contains(sims4.math.Vector3(a[0] + d[0] * t, 0, a[2] + d[2] * t)): near.append((t, 0.0, o)); break
+            elif side < 0.28 and -0.12 < y < 0.45: near.append((along - 0.6, side, o))
+        end = (floor[1] - a[1]) / d[1] + 0.6
+        near = [n for n in near if n[0] < end]
+        near.sort(key=lambda n: n[0])
+        for n in near[:8]:
+            if self.usable(n[2]): return n[2], floor
+        return None, floor
+    def usable(self, o):
+        if o.is_sim: return True
+        if 'object_rug' in type(o).__name__: return False        # a rug is floor
+        try: return any(a.allow_user_directed for a in o.super_affordances())
+        except Exception: return False
+    def name(self, o):
+        if o.is_sim: return '%s %s' % (o.sim_info.first_name, o.sim_info.last_name)
+        from sims4.localization import LocalizationHelperTuning as H
+        return (o.custom_name if o.has_custom_name() else '') or self.words.say(H.get_object_name(o)) or 'This'
+
+    # --- the menus
+    def helper(self, p):
+        """while a player's Sim is away someone at home stands in for looking and pointing"""
+        return self.sim(1 - p) or next(iter(self.household()), None)
+    def open(self, p, o, floor, phone=False):
+        import server_commands.interaction_commands as ic
+        import sims4.math, routing, objects.terrain
+        from interactions.choices import ChoiceMenu
+        from server.pick_info import PickInfo, PickType
+        c, sim = services.client_manager().get_first_client(), self.sim(p)
+        away = sim is None
+        if away: sim = self.helper(p)
+        if sim is None: return
+        if not away and not sim.queue.can_queue_visible_interaction(): return self.tell(p, sim.sim_info.first_name + ' has enough to do')
+        menu, zone = ChoiceMenu(sim), services.current_zone_id()
+        if phone:
+            x = c.create_interaction_context(sim)
+            menu.add_potential_aops(sim, x, list(sim.potential_phone_interactions(x)), None)
+            target, title = sim, 'Phone'
+        else:
+            place = sims4.math.Vector3(*floor)
+            surface = routing.SurfaceIdentifier(zone, sim.level, routing.SurfaceType.SURFACETYPE_WORLD)
+            point = objects.terrain.TerrainPoint(sims4.math.Location(sims4.math.Transform(place), surface))
+            target = o if o is not None else point
+            kind = PickType.PICK_TERRAIN if o is None else PickType.PICK_SIM if o.is_sim else PickType.PICK_OBJECT
+            for t in ([o, point] if o is not None and not o.is_sim else [target]):
+                s = t.routing_surface or surface
+                pick = PickInfo(pick_type=kind, target=t, location=place, routing_surface=s, lot_id=services.active_lot_id() or 0, level=sim.level, alt=False, control=False, shift=False)
+                x = c.create_interaction_context(sim, pick=pick, shift_held=False)
+                menu.add_potential_aops(t, x, list(t.potential_interactions(x)), None)
+            title = self.name(o) if o is not None else 'Here'
+        msg = ic.create_pie_menu_message(sim, menu, 0, ic.PieMenuActions.SHOW_PIE_MENU, target=target)
+        why = self.words.say(msg.disabled_tooltip) if msg.HasField('disabled_tooltip') else ''
+        if why and not away: return self.tell(p, why)
+        items = []
+        for i in msg.items:
+            off = self.words.say(i.disabled_text) if i.HasField('disabled_text') and not away else ''
+            items.append((self.words.say(i.loc_string) or '?', i.id, i.category_key, i.pie_menu_priority, off))
+        if not items: return self.tell(p, 'Nothing to do with ' + title)
+        self.menu[p] = {'title': title, 'items': items, 'choices': menu, 'path': [], 'sim': sim, 'target': target, 'away': away}
+        self.page(p)
+    def folder(self, key, m):
+        """a category's name and the one it is in"""
+        import sims4.resources
+        k = services.get_instance_manager(sims4.resources.Types.PIE_MENU_CATEGORY).get(key)
+        if k is None: return None, None
+        n = k._display_name
+        try: n = n(m['sim'], m['target']) if callable(n) else n
+        except Exception: n = n() if callable(n) else None
+        up = getattr(k, '_parent', None)
+        return self.words.say(n) or 'More', (up.guid64 if up is not None else 0)
+    def page(self, p):
+        m = self.menu[p]
+        here, rows, seen = m['path'][-1][0] if m['path'] else 0, [], {}
+        for label, i, key, first, off in m['items']:
+            k, chain = key, []
+            while k and len(chain) < 6:
+                n, up = self.folder(k, m)
+                if n is None: break
+                chain.append((k, n)); k = up
+            chain.reverse()
+            ids = [c[0] for c in chain]
+            if here and here not in ids: continue
+            rest = chain[ids.index(here) + 1:] if here else chain
+            if rest:
+                f = seen.get(rest[0][0])
+                if f is None: seen[rest[0][0]] = f = [rest[0][1], 'f%d' % rest[0][0], first, '', 0]; rows.append(f)
+                f[4] += 1; f[2] = max(f[2], first)
+            else: rows.append([label, 'i%d' % i, first, off, 0])
+        rows.sort(key=lambda r: (bool(r[3]), -r[2], not r[4], r[0]))
+        m['rows'] = rows
+        m['text'] = ['M\t%s' % (m['path'][-1][1] if m['path'] else m['title'])] + ['I\t%s\t%s\t%s\t%d' % (r[1], r[0], r[3], r[4]) for r in rows[:60]]
+        m['n'] = self.n
+    def tell(self, p, text): self.note[p] = (text, time.time() + 4)
+
+    # --- what the players want
+    def order(self, p, w):
+        k, w = w[0], w[1:]
+        sim = self.sim(p)
+        if sim is None and k not in ('next', 'speed', 'quick', 'pick', 'back', 'cancel', 'stop', 'hover', 'open', 'jump') and not (k == 'pick' and self.asks[p]): return
+        if k == 'hover':
+            o, floor = self.pointed(p, w)
+            self.aim[p] = o
+            self.hover[p] = self.name(o) if o is not None else ''
+        elif k == 'open':
+            o, floor = self.pointed(p, w)
+            if o is not None: self.open(p, o, floor)
+            elif floor and sim is not None: self.go(p, floor)
+        elif k == 'here':
+            o, floor = self.pointed(p, w)
+            if floor: self.open(p, None, floor)
+        elif k == 'game':
+            # the game's own view opens where the player was
+            import camera
+            camera.focus_on_sim(sim, follow=False)
+        elif k == 'jump': self.leap(p, [float(x) for x in w])
+        elif k == 'quick': self.quick(p)
+        elif k == 'stop':
+            for i in list(self.doing(sim)): i.cancel_user(cancel_reason_msg='Couch co-op')
+        elif k == 'phone': self.open(p, None, None, True)
+        elif k == 'pick' and self.asks[p] is not None:
+            services.ui_dialog_service().dialog_respond(self.asks[p][0], int(w[0][1:]))
+            self.asks[p] = None
+        elif k == 'pick' and self.menu[p]:
+            m, i = self.menu[p], w[0]
+            if i[0] == 'n':
+                self.menu[p] = None
+                if sim is None:
+                    return self.keep(p, (self.SAY[i[1:]], i[1:]))
+                return self.solve(p, sim, i[1:])
+            if i == 'leave': self.menu[p] = None; return
+            if i == 'stop': self.menu[p] = None; return self.order(p, ['stop'])
+            if i == 'phone': return self.open(p, None, None, True)
+            if i[0] == 'f':
+                name = next((r[0] for r in m['rows'] if r[1] == i), '')
+                m['path'].append((int(i[1:]), name)); self.page(p)
+            else:
+                self.menu[p] = None
+                if m.get('away'):
+                    label = next(x[0] for x in m['items'] if x[1] == int(i[1:]))
+                    return self.keep(p, (label, m['target'].id))
+                r = m['choices'].select(int(i[1:]))
+                if not r: self.tell(p, self.words.say(r.tooltip()) if getattr(r, 'tooltip', None) else 'That did not work')
+        elif k == 'back':
+            m = self.menu[p]
+            if m and m['path']: m['path'].pop(); self.page(p)
+            else: self.menu[p] = None
+        elif k in ('cancel', 'stop') and sim is None:
+            q = self.later.get(self.own[p], [])
+            if k == 'stop': q.clear()
+            elif q: q.pop()
+        elif k == 'cancel':
+            q = self.doing(sim)
+            if q: q[-1].cancel_user(cancel_reason_msg='Couch co-op')
+        elif k == 'next':
+            family = [i for i in services.active_household().sim_info_gen() if i.sim_id != self.own[1 - p] and not i.is_baby]
+            ids = [i.sim_id for i in family]
+            if not [i for i in ids if i != self.own[p]]: self.tell(p, 'Nobody else is free')
+            else:
+                at = ids.index(self.own[p]) if self.own[p] in ids else -int(w[0]) if int(w[0]) > 0 else 0
+                self.own[p] = ids[(at + int(w[0])) % len(ids)]
+                self.menu[p] = None
+                self.choose()
+        elif k == 'speed':
+            from clock import ClockSpeedMode as S, GameSpeedChangeSource as W
+            g = services.game_clock_service()
+            order = [S.PAUSED, S.NORMAL, S.SPEED2, S.SPEED3]
+            now = order.index(g.clock_speed) if g.clock_speed in order else 1
+            to = 1 if w[0] == 'pause' and now == 0 else 0 if w[0] == 'pause' else (now % 3) + 1 if w[0] == 'round' else max(0, min(3, now + int(w[0])))
+            g.set_clock_speed(order[to], source=W.GAMEPLAY)
+    def go(self, p, floor):
+        """one press on the floor walks there"""
+        n = self.menu[p]
+        self.open(p, None, floor)
+        m = self.menu[p]
+        if not m or m is n: return
+        for i in m['choices']:
+            a = getattr(i[1], 'aop', i[1])
+            if 'gohere' in str(getattr(a, 'affordance', '')).lower().replace('_', '') and not any(r[4] for r in m['items'] if r[1] == i[0]):
+                self.menu[p] = None
+                m['choices'].select(i[0]); return
+    def leap(self, p, w):
+        """from the pointer to the next thing in that direction on the player's picture"""
+        dx, dy, u, v, tx, ty = w[:6]                        # direction, pointer (-1..1), what fits in the half at distance 1
+        R, U, B, E = w[6:9], w[9:12], w[12:15], w[15:18]
+        sim, best, keep = self.sim(p) or self.helper(p), None, None
+        if sim is None: return
+        for o in services.object_manager().values():
+            if o is self.aim[p] or o.is_hidden() or not o.visible_to_client or o.position is None or abs(o.position.y - sim.position.y) > 2.2: continue
+            q = o.position
+            r = (q.x - E[0], q.y + (1.0 if o.is_sim else 0.35) - E[1], q.z - E[2])
+            z = -(r[0] * B[0] + r[1] * B[1] + r[2] * B[2])
+            if z < 0.5 or z > 40: continue
+            x = (r[0] * R[0] + r[1] * R[1] + r[2] * R[2]) / z / tx
+            y = (r[0] * U[0] + r[1] * U[1] + r[2] * U[2]) / z / ty
+            if abs(x) > 0.93 or abs(y) > 0.9: continue
+            ax, ay = (x - u) * tx / ty, y - v
+            along, side = ax * dx + ay * dy, abs(ax * dy - ay * dx)
+            if along < 0.07 or side > along * 1.3: continue
+            cost = along + side * 2.2 - (0.12 if o.is_sim else 0)
+            if (best is None or cost < best) and self.usable(o): best, keep = cost, (x, y, o)
+        if keep: self.jump[p] = 'J\t%d\t%f\t%f' % (self.n, keep[0], keep[1])
+    SAY = {'Hunger': 'Eat something', 'Energy': 'Get some sleep', 'Bladder': 'Go to the toilet', 'Hygiene': 'Get clean', 'Fun': 'Have fun', 'Social': 'Talk to someone'}
+    def plan(self, p):
+        """what a Sim who is away does once back"""
+        i = self.info(p)
+        if i is None: return
+        rows = [[t, 'n' + n, 0, '', 0] for n, t in self.SAY.items()] + [['Forget it all', 'stop', 0, '', 0]] + ([['Leave the game', 'leave', 0, '', 0]] if p == 1 else [])
+        self.menu[p] = {'title': 'When %s is back...' % i.first_name, 'path': [], 'rows': rows, 'items': [], 'sim': None, 'n': self.n,
+                        'text': ['M\tWhen %s is back...' % i.first_name] + ['I\t%s\t%s\t\t0' % (r[1], r[0]) for r in rows]}
+    def info(self, p): return next((i for i in services.active_household().sim_info_gen() if i.sim_id == self.own[p]), None)
+    def back(self):
+        """starts what was planned for a Sim who came home"""
+        for p in (0, 1):
+            s, q = self.sim(p), self.later.get(self.own[p])
+            if s is None or not q or self.at_work(s.sim_info) or self.doing(s): continue
+            label, what = q.pop(0)
+            if isinstance(what, str): self.solve(p, s, what); continue
+            o = services.object_manager().get(what)
+            if o is None: continue
+            was, self.menu[p] = self.menu[p], None
+            self.open(p, o, (o.position.x, o.position.y, o.position.z))
+            m, self.menu[p] = self.menu[p], was
+            hit = next((x for x in m['items'] if x[0] == label and not x[4]), None) if m else None
+            if hit: m['choices'].select(hit[1])
+            else: self.tell(p, '%s can\u2019t do that now: %s' % (s.sim_info.first_name, label))
+    def keep(self, p, x):
+        q = self.later.setdefault(self.own[p], [])
+        if len(q) < 6: q.append(x)
+        else: self.tell(p, 'That is enough for later')
+    def at_work(self, i):
+        try: return any(c.currently_at_work for c in i.careers.values())
+        except Exception: return False
+    def quick(self, p):
+        """how the Sim is, worst first; choosing one makes the Sim take care of it"""
+        sim = self.sim(p)
+        if sim is None: return self.plan(p)
+        v = sorted((c.get_value(), type(c).__name__[7:]) for c in sim.commodity_tracker if type(c).__name__.lower()[7:] in self.NEEDS and type(c).__name__.lower().startswith('motive_'))
+        say = self.SAY
+        rows = [[say.get(n, n), 'n' + n, 0, '', 0] for x, n in v] + [['Phone', 'phone', 0, '', 1], ['Stop everything', 'stop', 0, '', 0]] + ([['Leave the game', 'leave', 0, '', 0]] if p == 1 else [])
+        self.menu[p] = {'title': sim.sim_info.first_name + ' could...', 'path': [], 'rows': rows, 'items': [], 'sim': sim, 'n': self.n,
+                        'text': ['M\t%s could...' % sim.sim_info.first_name] + ['I\t%s\t%s\t\t%d' % (r[1], r[0], r[4]) for r in rows]}
+    def solve(self, p, sim, need):
+        # the same steps the game takes when a need is clicked with the mouse
+        import autonomy.autonomy_request as ar, autonomy.autonomy_modes as am
+        from interactions.context import InteractionContext, InteractionBucketType
+        from interactions.priority import Priority
+        from interactions.aop import AffordanceObjectPair
+        stat = next(c for c in sim.commodity_tracker if type(c).__name__ == 'motive_' + need)
+        if not sim.queue.can_queue_visible_interaction(): return self.tell(p, sim.sim_info.first_name + ' has enough to do')
+        x = InteractionContext(sim, InteractionContext.SOURCE_AUTONOMY, Priority.High, bucket=InteractionBucketType.DEFAULT)
+        r = ar.AutonomyRequest(sim, autonomy_mode=am.FullAutonomy, commodity_list=[stat], context=x, consider_scores_of_zero=True, posture_behavior=ar.AutonomyPostureBehavior.IGNORE_SI_STATE, is_script_request=True, allow_opportunity_cost=False, autonomy_mode_label_override='AutoSolveMotive')
+        got = services.autonomy_service().find_best_action(r)
+        if got is None or not AffordanceObjectPair.execute_interaction(got): self.tell(p, 'Nothing here helps with that')
+    def doing(self, sim):
+        r = [i for i in sim.get_all_running_and_queued_interactions() if i.visible and i.is_super and not i.is_finishing]
+        return r
+
+    # --- each half's texts
+    NEEDS = ('hunger', 'energy', 'bladder', 'hygiene', 'fun', 'social')
+    def away(self, p):
+        """the player's Sim is not here and nobody else is free"""
+        i = self.info(p)
+        if i is None: return 'S\tNo Sim free\t\t'
+        busy = self.at_work(i)
+        out = ['S\t%s\t%s\t' % (i.first_name, 'is at school' if busy and (i.is_child or i.is_teen) else 'is at work' if busy else 'is out')]
+        return '\n'.join(out + ['Q\tLater: %s' % n[0] for n in self.later.get(self.own[p], [])])
+    def status(self, p):
+        sim = self.sim(p)
+        g, t = services.game_clock_service(), services.time_service().sim_now
+        clock_ = 'C\t%d\t%d\t%d\t%d\t%d' % (t.hour(), t.minute(), int(t.day()), int(g.clock_speed), services.active_household().funds.money)
+        if sim is None: return self.away(p) + '\n' + clock_
+        v = {}
+        for c in sim.commodity_tracker:
+            n = type(c).__name__.lower()
+            if n.startswith('motive_') and n[7:] in self.NEEDS: v[n[7:]] = (c.get_value() + 100) / 2
+        mood = sim.get_mood()
+        try: mood = self.words.say(mood.mood_names[0]() if hasattr(mood, 'mood_names') and mood.mood_names else None)
+        except Exception: mood = ''
+        out = ['S\t%s\t%s\t%s' % (sim.sim_info.first_name, mood, ','.join('%d' % v.get(n, -1) for n in self.NEEDS))]
+        out.append(clock_)
+        out += ['Q\t' + n for n in (self.words.say(i.get_name()) for i in self.doing(sim)[:7]) if n.strip(' .')][:6]
+        return '\n'.join(out)
+    def dialogs(self):
+        """a question the game asks goes to the player whose Sim it is about"""
+        d = services.ui_dialog_service()._active_dialogs
+        if self.big not in d: self.big = None
+        for p in (0, 1):
+            if self.asks[p] and self.asks[p][0] not in d: self.asks[p] = None
+        for i, x in list(d.items()):
+            if any(a and a[0] == i for a in self.asks): continue
+            who = getattr(x.owner, 'sim_id', getattr(x.owner, 'id', 0)) if x.owner is not None else 0
+            p = 1 if who and who in (self.sims[1], self.own[1]) else 0
+            if self.asks[p]: continue
+            m = x.build_msg()
+            if m.HasField('picker_data') or m.multi_picker_data.ByteSize() or len(m.text_input): self.big = i; continue
+            title, text = self.words.say(m.title) if m.HasField('title') else '', self.words.say(m.text)
+            rows = ['I\ti%d\t%s\t\t0' % (r.choice_id, self.words.say(r.text)) for r in m.choices]
+            self.asks[p] = (i, '\n'.join(['M\t' + (title or 'Question'), 'T\t' + text] + rows), len(rows))
+
+    def heard(self, d, m):
+        """a notice (skill reached, bill arrived...) goes to the half of the Sim it is about"""
+        who = getattr(d.owner, 'sim_id', 0) if d.owner is not None else 0
+        t = ' '.join(x for x in (self.words.say(m.title) if m.HasField('title') else '', self.words.say(m.text)) if x)
+        if len(t) > 110: t = t[:107].rsplit(' ', 1)[0] + '...'
+        for p in ((0,) if who and who in (self.sims[0], self.own[0]) else (1,) if who and who in (self.sims[1], self.own[1]) else (0, 1)): self.note[p] = (t, time.time() + 7)
+    def old(self):
+        """the game was updated and the split does not know it yet: say so once, and leave the game alone"""
+        from sims4.localization import LocalizationHelperTuning as L
+        from ui.ui_dialog_notification import UiDialogNotification as N
+        try:
+            import sims4.core_services, build_info
+            v = str(getattr(build_info, 'version', '') or '')
+        except Exception: v = ''
+        t = 'Split screen stopped working, probably because The Sims 4 was updated. Your game works as usual. Please report this on the mod\u2019s GitHub page%s so we can fix it%s.' % (' (%s)' % PAGE if PAGE else '', ', and mention game version ' + v if v else '')
+        N.TunableFactory().default(services.active_sim_info(), text=lambda *_: L.get_raw_text(t), title=lambda *_: L.get_raw_text('Couch co-op')).show_dialog()
+    def tick(self):
+        if not self.said and self.n % 40 == 11 and struct.unpack_from('<I', self.m, 2068)[0] == 1:
+            self.said = True
+            self.old()
+        self.choose()
+        self.where()
+        for p in (0, 1):
+            for l in self.asked(p):
+                if l: self.order(p, l.split('\t'))
+        if self.n % 8 == 0: self.dialogs()
+        if self.n % 40 == 9: self.back()
+        if self.n % 8 == 4: self.state = [self.status(0), self.status(1)]
+        for p in (0, 1):
+            t = [self.state[p], 'H\t' + self.hover[p]]
+            a = self.aim[p]
+            if a is not None and a.position is not None: t.append('A\t%f\t%f\t%f' % (a.position.x, a.position.y + (1.0 if a.is_sim else 0.35), a.position.z))
+            if self.jump[p]: t.append(self.jump[p])
+            if self.big is not None: t.append('G')
+            if self.note[p][1] > time.time(): t.append('N\t' + self.note[p][0])
+            if self.asks[p] and self.asks[p][2]: t.append(self.asks[p][1])
+            elif self.menu[p]: t += self.menu[p]['text']
+            self.show(p, '\n'.join(t))
+
+def fresh_words(source, game):
+    """the texts are read once from the player's own game, and again after an update"""
+    import glob, threading
+    out = os.path.join(os.environ['USERPROFILE'], 'SimsCouch', 'words.bin')
+    from_ = glob.glob(game + '/Data/Client/Strings_ENG_US.package') + glob.glob(game + '/Delta/*/Strings_ENG_US.package')
+    if os.path.exists(out) and all(os.path.getmtime(f) < os.path.getmtime(out) for f in from_): return
+    def work():
+        try:
+            exec(compile(source, 'words.py', 'exec'), {'__name__': 'words', 'GAME': game})
+            sys.modules['couch_live'].live.words.load()
+        except Exception: note()
+    threading.Thread(target=work, daemon=True).start()
+
+def note():
+    with open(os.path.join(os.environ['USERPROFILE'], 'SimsCouch', 'errors.txt'), 'a') as f: traceback.print_exc(file=f)
+
+def listen():
+    from ui.ui_dialog_notification import UiDialogNotification as N
+    old = getattr(N, 'couch_old', None) or N.distribute_dialog
+    N.couch_old = old
+    def distribute_dialog(self, kind, msg, **kw):
+        try: sys.modules['couch_live'].live.heard(self, msg)
+        except Exception: note()
+        return old(self, kind, msg, **kw)
+    N.distribute_dialog = distribute_dialog
+
+def start():
+    old = sys.modules.get('couch_live')
+    if old is not None and hasattr(old, 'stop'): old.stop()
+    me, was, live = sys.modules[__name__], clock.GameClock.tick_game_clock, Couch()
+    def tick_game_clock(self, *a, **k):
+        r = was(self, *a, **k)
+        try: live.tick()
+        except Exception:
+            live.errors += 1
+            if live.errors < 20:
+                note()
+            # it keeps failing: an update changed something the script needs
+            if live.errors == 60 and not live.said:
+                live.said = True
+                try: live.old()
+                except Exception: note()
+        return r
+    clock.GameClock.tick_game_clock = tick_game_clock
+    def stop(): clock.GameClock.tick_game_clock = was
+    me.stop, me.live = stop, live
+    sys.modules['couch_live'] = me
+    listen()
+    return live

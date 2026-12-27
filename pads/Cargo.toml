@@ -1,0 +1,6 @@
+[package]
+name = "pads"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+vigem-client = { version = "0.1.4", features = ["unstable_ds4"] }

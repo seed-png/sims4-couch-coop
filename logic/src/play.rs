@@ -1,0 +1,337 @@
+//! The two players: their controllers, their cameras and their pointers.
+use crate::{body, link, log, paint, ps, ui};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering::*};
+use std::time::Instant;
+use windows::Win32::UI::Input::XboxController::*;
+
+#[derive(Clone, Copy)]
+pub struct Pad { pub id: u32, pub buttons: u16, pub was: u16, pub left: [f32; 2], pub right: [f32; 2], pub lt: f32, pub rt: f32 }
+#[derive(Clone, Copy)]
+pub struct Player {
+    pub pad: Option<Pad>,
+    /// what the camera looks at, and how: turn, tilt, distance
+    pub look: [f32; 3], pub turn: f32, pub tilt: f32, pub far: f32,
+    /// looks at the Sim (false = the player moved away)
+    pub follow: bool, pub known: bool,
+    /// pointer in the player's own half, 0..1
+    pub at: [f32; 2],
+    /// speeds of the camera (turn, tilt, distance) and the pointer: they build up and fade within a few pictures
+    pub go: [f32; 5],
+}
+/// What a player's half says, and the choices made in it.
+pub struct Talk { seen: u32, model: ui::Model, title: String, at: usize, orders: Vec<String>, hover: Option<Instant>, held: Option<(i32, Instant, bool)>, shown: Option<ui::Model>, size: (u32, u32),
+    /// the last jump done, and where the pointer glides to
+    jumped: i32, to: Option<[f32; 2]>,
+    /// since when A and B are held (a held button does more than a short press)
+    down: [Option<Instant>; 2],
+    /// how strongly the controller still shakes, and what it was told last
+    buzz: (f32, f32),
+    /// where the Sim under the pointer was in the picture before
+    aimed: Option<[f32; 2]>,
+    /// menus used before and what was chosen in them
+    chose: Vec<(String, String)> }
+const QUIET: Talk = Talk { seen: 0, model: ui::Model { name: String::new(), mood: String::new(), needs: [-1; 6], doing: vec![], clock: [0; 5], hover: String::new(), note: String::new(), menu: None, at: 0, aim: None, jump: (0, [0.0; 2]), game: false, call: 0, ps: false }, title: String::new(), at: 0, orders: vec![], hover: None, held: None, shown: None, size: (0, 0), jumped: 0, to: None, down: [None; 2], buzz: (0.0, 0.0), aimed: None, chose: vec![] };
+static TALK: Mutex<[Talk; 2]> = Mutex::new([QUIET; 2]);
+/// Player 2 chose to stop.
+static LEAVE: AtomicBool = AtomicBool::new(false);
+/// The game's own menus are wanted for a moment.
+pub static GAME_UI: AtomicBool = AtomicBool::new(false);
+const NEW: Player = Player { pad: None, look: [0.0; 3], turn: 0.0, tilt: 0.55, far: 7.0, follow: true, known: false, at: [0.5, 0.5], go: [0.0; 5] };
+pub struct All { pub p: [Player; 2], pub two: bool, pub head: [f32; 3], last: Option<Instant>, tried: Option<Instant>, taken: [bool; 12], beat: u32, joined: Option<Instant>, double: [bool; 4], lost: [Option<Instant>; 2], pub waiting: bool }
+pub static ALL: Mutex<All> = Mutex::new(All { p: [NEW; 2], two: false, head: [0.0; 3], last: None, tried: None, taken: [false; 12], beat: 0, joined: None, double: [false; 4], lost: [None; 2], waiting: false });
+/// Our cameras are in charge.
+pub static ON: AtomicBool = AtomicBool::new(false);
+pub static TWO: AtomicBool = AtomicBool::new(false);
+/// Half of the picture's height at distance 1 (from the game's own lens), and its width to height.
+pub static LENS: Mutex<[f32; 2]> = Mutex::new([0.3107, 1.7778]);
+
+fn stick(x: i16, y: i16) -> [f32; 2] {
+    let (x, y) = (x as f32 / 32767.0, y as f32 / 32767.0);
+    let l = (x * x + y * y).sqrt();
+    if l < 0.2 { return [0.0; 2] }
+    let k = ((l - 0.2) / 0.8).min(1.0);
+    [x / l * k * k, y / l * k * k] // gentle near the middle
+}
+impl Player {
+    pub fn pressed(&self, b: XINPUT_GAMEPAD_BUTTON_FLAGS) -> bool { self.pad.is_some_and(|p| p.buttons & b.0 != 0 && p.was & b.0 == 0) }
+    /// rows: right, up, back, place
+    pub fn camera(&self) -> [[f32; 4]; 4] {
+        let ((s, c), (u, d)) = (self.turn.sin_cos(), self.tilt.sin_cos());
+        let back = [s * d, u, c * d];
+        let right = [c, 0.0, -s];
+        let up = [-s * u, d, -c * u];
+        let e: [f32; 3] = std::array::from_fn(|k| self.look[k] + back[k] * self.far);
+        [[right[0], right[1], right[2], 0.0], [up[0], up[1], up[2], 0.0], [back[0], back[1], back[2], 0.0], [e[0], e[1], e[2], 1.0]]
+    }
+    /// Where a place is in the player's half, 0..1.
+    pub fn see(&self, q: [f32; 3], two: bool) -> Option<[f32; 2]> {
+        let (w, [h, wide]) = (self.camera(), *LENS.lock().unwrap());
+        let d = |a: usize| (0..3).map(|k| w[a][k] * (q[k] - w[3][k])).sum::<f32>();
+        let z = -d(2);
+        if z < 0.3 { return None }
+        Some([(d(0) / z / (h * wide * if two { 0.5 } else { 1.0 }) + 1.0) / 2.0, (1.0 - d(1) / z / h) / 2.0])
+    }
+    /// The line from the camera through the pointer: where from, which way.
+    pub fn ray(&self, two: bool) -> ([f32; 3], [f32; 3]) {
+        let (w, [h, wide]) = (self.camera(), *LENS.lock().unwrap());
+        let x = (self.at[0] * 2.0 - 1.0) * h * wide * if two { 0.5 } else { 1.0 };
+        let y = (1.0 - self.at[1] * 2.0) * h;
+        let d: [f32; 3] = std::array::from_fn(|k| w[0][k] * x + w[1][k] * y - w[2][k]);
+        let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        ([w[3][0], w[3][1], w[3][2]], d.map(|v| v / l))
+    }
+}
+/// Once a picture.
+pub fn every() {
+    let mut g = ALL.lock().unwrap();
+    let a = &mut *g;
+    let now = Instant::now();
+    let dt = a.last.replace(now).map_or(0.0, |t| (now - t).as_secs_f32()).min(0.1);
+    pads(a, now);
+    let two = a.two;
+    let mut talk = TALK.lock().unwrap();
+    for (i, t) in talk.iter_mut().enumerate() { hear(i, t); }
+    let a_game = GAME_UI.load(Relaxed) || talk.iter().any(|t| t.model.game);
+    if let Some(i) = a.p.iter().position(|p| p.pressed(XINPUT_GAMEPAD_BACK)) {
+        if !GAME_UI.fetch_xor(true, Relaxed) { link::ask(i, "game"); }
+    }
+    let (mut slip, mut smooth) = ([0f32; 3], false);
+    body::start();
+    for (i, p) in a.p.iter_mut().enumerate() {
+        let mut sim = link::who(i);
+        let script = sim.at;
+        if sim.here { sim.at = body::at(i, sim.at); }
+        if i == 1 { slip = std::array::from_fn(|k| sim.at[k] - script[k]); smooth = sim.at != script; }
+        if sim.here && !p.known { (p.look, p.known, p.turn) = (up(sim.at), true, sim.facing + 0.6); }
+        if !sim.here {
+            // no Sim to look after: a free view that stays where it was, or begins at the other player's Sim
+            let other = link::who(1 - i);
+            if !other.here { p.known = false; } else if !p.known { (p.look, p.known, p.follow) = (up(other.at), true, true); }
+        }
+        if a_game { continue }
+        let menu = say(i, p, &mut talk[i], two, now);
+        if let Some(d) = p.pad {
+            let t = &mut talk[i];
+            let slow = if t.model.hover.is_empty() { 1.0 } else { 0.6 }; // the pointer sticks a little to things
+            let d = if menu { Pad { left: [0.0; 2], ..d } } else { d };
+            let moving = d.left != [0.0; 2];
+            let want = [-d.right[0] * 2.9, -d.right[1] * 1.8, (d.lt - d.rt) * 2.2, d.left[0] * if two { 1.25 } else { 0.7 } * slow, -d.left[1] * 0.7 * slow];
+            for (k, w) in want.into_iter().enumerate() {
+                let quick = if w == 0.0 { 26.0 } else if k < 3 { 14.0 } else { 30.0 };
+                p.go[k] += (w - p.go[k]) * (1.0 - (-quick * dt).exp());
+            }
+            p.turn += p.go[0] * dt;
+            p.tilt = (p.tilt + p.go[1] * dt).clamp(0.08, 1.45);
+            p.far = (p.far * (1.0 + p.go[2] * dt)).clamp(2.0, 45.0);
+            for k in 0..2 { p.at[k] += p.go[3 + k] * dt; }
+            // a jump: the pointer glides to the thing
+            if t.model.jump.0 != t.jumped { t.jumped = t.model.jump.0; let j = t.model.jump.1; if t.jumped != 0 { t.to = Some([(j[0] + 1.0) / 2.0, (1.0 - j[1]) / 2.0]); } }
+            if moving || menu { t.to = None; }
+            if let Some(g) = t.to {
+                let k = 1.0 - (-22.0 * dt).exp();
+                for j in 0..2 { p.at[j] += (g[j] - p.at[j]) * k; }
+                if (0..2).all(|j| (g[j] - p.at[j]).abs() < 0.002) { t.to = None; }
+            }
+            // a Sim who walks takes the pointer along
+            let here = t.model.aim.and_then(|s| p.see(s, two));
+            if let (Some(n), Some(o), None, false, false) = (here, t.aimed, t.to, menu, moving) { for j in 0..2 { let m = n[j] - o[j]; if m.abs() < 0.05 { p.at[j] += m; } } }
+            t.aimed = here;
+            // the pointer pushes the camera along at the edges
+            let over = [(p.at[0] - 0.94).max(0.0) - (0.06 - p.at[0]).max(0.0), (p.at[1] - 0.92).max(0.0) - (0.08 - p.at[1]).max(0.0)];
+            p.at = [p.at[0].clamp(0.02, 0.98), p.at[1].clamp(0.03, 0.97)];
+            if (over[0] != 0.0 && d.left[0] != 0.0) || (over[1] != 0.0 && d.left[1] != 0.0) {
+                p.follow = false;
+                let (s, c) = p.turn.sin_cos();
+                let (x, z) = (d.left[0] * p.far * 0.9 * dt, -d.left[1] * p.far * 0.9 * dt);
+                p.look[0] += c * x + s * z;
+                p.look[2] += -s * x + c * z;
+            }
+            if p.pressed(XINPUT_GAMEPAD_RIGHT_THUMB) { (p.follow, p.at) = (true, [0.5, 0.5]); }
+        }
+        if p.follow && sim.here {
+            let k = 1.0 - (-6.0 * dt).exp(); // soft, a Sim moves in small steps
+            let t = up(sim.at);
+            for j in 0..3 { p.look[j] += (t[j] - p.look[j]) * k; }
+        }
+    }
+    if LEAVE.swap(false, Relaxed) { a.p[1].pad = None; a.two = false; }
+    // two cameras in the very same place could not be told apart
+    let (x, y) = (a.p[0].camera()[3], a.p[1].camera()[3]);
+    if (0..3).all(|j| (x[j] - y[j]).abs() < 0.02) { a.p[1].turn += 0.03; }
+    // player 2's plumbob follows the Sim softly
+    let h = link::head(1);
+    let h: [f32; 3] = std::array::from_fn(|j| h[j] + slip[j]);
+    let k = 1.0 - (-if smooth { 40.0 } else { 14.0 } * dt).exp();
+    let far = (0..3).any(|j| (h[j] - a.head[j]).abs() > 3.0);
+    for j in 0..3 { a.head[j] = if far { h[j] } else { a.head[j] + (h[j] - a.head[j]) * k }; }
+    let game = GAME_UI.load(Relaxed) || !a.p[0].known || talk.iter().any(|t| t.model.game);
+    crate::mouse::every(game, &a.p, dt);
+    let two = a.two && a.p[1].known && !game && !crate::twin::FAIL.load(Relaxed);
+    if two && !TWO.load(Relaxed) { crate::mouse::walls(); }
+    TWO.store(two, Relaxed);
+    if a.beat % 600 == 1 { log(&format!("in front {} pads {:?} game {game} waiting {}", crate::mouse::front(), a.p.map(|p| p.pad.map(|d| (d.id, d.buttons))), a.waiting)); }
+    ON.store(!game && !crate::twin::FAIL.load(Relaxed) && a.p.iter().any(|p| p.pad.is_some()), Relaxed);
+}
+fn up(p: [f32; 3]) -> [f32; 3] { [p[0], p[1] + 1.1, p[2]] }
+fn pads(a: &mut All, now: Instant) {
+    // the game switches all controllers off when it loses the screen, and not always on again
+    let front = crate::mouse::front();
+    static WAS: AtomicBool = AtomicBool::new(false);
+    if front != WAS.swap(front, Relaxed) || (front && a.last.is_some() && a.beat % 120 == 0) { #[allow(deprecated)] unsafe { XInputEnable(front); } }
+    a.beat = a.beat.wrapping_add(1);
+    // empty places are slow to ask, so only every other second
+    if a.tried.is_none() { for (i, id) in link::pads().into_iter().enumerate() { if let Some(id) = id { a.p[i].pad = Some(Pad { id, buttons: !0, was: !0, left: [0.0; 2], right: [0.0; 2], lt: 0.0, rt: 0.0 }); if i == 1 { a.two = true; } } } }
+    link::unknown_game(crate::twin::FAIL.load(Relaxed));
+    link::keep_pads([0, 1].map(|i| a.p[i].pad.map(|p| p.id)));
+    let look = a.tried.is_none_or(|t| (now - t).as_secs_f32() > 2.0);
+    if look { a.tried = Some(now); }
+    ps::start();
+    // the PlayStation ones first: Steam may show one of them a second time as an Xbox controller
+    for id in (ps::FIRST..ps::FIRST + 4).chain(0..4u32) {
+        let real = id >= ps::FIRST;
+        let owner = a.p.iter().position(|p| p.pad.is_some_and(|d| d.id == id));
+        if !real && owner.is_none() && !a.taken[id as usize] && !look { continue }
+        let mut s = XINPUT_STATE::default();
+        let ok = if real { ps::state(id).map(|g| if front { s.Gamepad = g; }).is_some() } else { unsafe { XInputGetState(id, &mut s) == 0 } };
+        a.taken[id as usize] = ok;
+        let g = s.Gamepad;
+        if let Some(o) = owner {
+            if !ok { log(&format!("player {} lost the controller", o + 1)); a.p[o].pad = None; a.lost[o] = Some(now); continue }
+            let was = a.p[o].pad.unwrap().buttons;
+            a.p[o].pad = Some(Pad { id, buttons: g.wButtons.0, was, left: stick(g.sThumbLX, g.sThumbLY), right: stick(g.sThumbRX, g.sThumbRY), lt: g.bLeftTrigger as f32 / 255.0, rt: g.bRightTrigger as f32 / 255.0 });
+        } else if ok && front && g.wButtons.0 & if a.p[0].pad.is_none() { XINPUT_GAMEPAD_A.0 | XINPUT_GAMEPAD_START.0 } else { XINPUT_GAMEPAD_START.0 } != 0 {
+            // the same press on a PlayStation controller: this one is only its double
+            if !real && ps::any() && (a.joined.is_some_and(|t| (now - t).as_millis() < 400) || (ps::FIRST..ps::FIRST + 4).any(|i| ps::state(i).is_some_and(|p| p.wButtons.0 & g.wButtons.0 != 0))) { a.double[id as usize] = true; }
+            if !real && a.double[id as usize] { continue }
+            a.joined = Some(now);
+            // the first controller begins with A or the pause button, a second one joins with the pause button
+            if let Some(o) = a.p.iter().position(|p| p.pad.is_none()) {
+                log(&format!("player {} joined with controller {id}", o + 1));
+                a.p[o].pad = Some(Pad { id, buttons: g.wButtons.0, was: g.wButtons.0, left: [0.0; 2], right: [0.0; 2], lt: 0.0, rt: 0.0 });
+                a.lost[o] = None;
+                if o == 1 { a.two = true; a.p[1].at = [0.5, 0.5]; }
+            }
+        }
+    }
+    a.waiting = a.p[0].pad.is_some() && a.p[1].pad.is_none() && (0..12u32).any(|id| a.taken[id as usize] && !(id < 4 && a.double[id as usize]) && a.p[0].pad.unwrap().id != id);
+    // an empty battery is no goodbye: the half stays a while
+    if a.lost[1].is_some_and(|t| (now - t).as_secs() > 25) { a.lost[1] = None; a.two = false; log("player 2 left"); }
+}
+
+/// Takes in what the script says about one player.
+fn hear(i: usize, t: &mut Talk) {
+    if let Some(s) = link::text(i, &mut t.seen) {
+        let was = std::mem::replace(&mut t.model, ui::Model::read(&s));
+        if t.model.hover != was.hover && !t.model.hover.is_empty() { t.buzz.0 = t.buzz.0.max(0.16); }
+        if t.model.note != was.note && !t.model.note.is_empty() { t.buzz.0 = 0.5; }
+        let title = t.model.menu.as_ref().map_or(String::new(), |m| format!("{}|{}", m.title, m.rows.len()));
+        if title != t.title {
+            // a menu starts at what was chosen in it the last time
+            let last = t.chose.iter().find(|c| c.0 == title).map(|c| c.1.clone());
+            t.at = last.and_then(|l| t.model.menu.as_ref()?.rows.iter().position(|r| r.label == l && r.off.is_empty())).unwrap_or(0);
+            t.title = title;
+        }
+    }
+}
+/// Talks with the script for one player; true while a menu is open (the stick then moves in the menu).
+fn say(i: usize, p: &Player, t: &mut Talk, two: bool, now: Instant) -> bool {
+    let rows = t.model.menu.as_ref().map_or(0, |m| m.rows.len());
+    let open = t.model.menu.is_some();
+    if let Some(d) = p.pad {
+        let ray = |k: &str| { let (a, v) = p.ray(two); format!("{k}\t{}\t{}\t{}\t{}\t{}\t{}", a[0], a[1], a[2], v[0], v[1], v[2]) };
+        let (idle, mut new) = (t.orders.is_empty(), Vec::<String>::new());
+        let mut go = |s: String| new.push(s);
+        if open {
+            // one step at once, then a steady run
+            let y = if d.buttons & XINPUT_GAMEPAD_DPAD_UP.0 != 0 || d.left[1] > 0.3 { -1 } else if d.buttons & XINPUT_GAMEPAD_DPAD_DOWN.0 != 0 || d.left[1] < -0.3 { 1 } else { 0 };
+            let step = match t.held {
+                _ if y == 0 => { t.held = None; false }
+                Some((h, at, fast)) if h == y => { let w = if fast { 0.075 } else { 0.32 }; if (now - at).as_secs_f32() > w { t.held = Some((y, now, true)); true } else { false } }
+                _ => { t.held = Some((y, now, false)); true }
+            };
+            if step && rows > 0 { t.at = (t.at as i32 + y).rem_euclid(rows as i32) as usize; t.buzz.0 = 0.13; }
+            if rows > 9 { for (b, by) in [(XINPUT_GAMEPAD_LEFT_SHOULDER, -8), (XINPUT_GAMEPAD_RIGHT_SHOULDER, 8)] { if p.pressed(b) { t.at = (t.at as i32 + by).clamp(0, rows as i32 - 1) as usize; } } }
+            let row = t.model.menu.as_ref().and_then(|m| m.rows.get(t.at)).cloned();
+            if let Some(r) = row {
+                let deeper = r.inside > 0 && p.pressed(XINPUT_GAMEPAD_DPAD_RIGHT);
+                if (p.pressed(XINPUT_GAMEPAD_A) || deeper) && r.off.is_empty() {
+                    t.chose.retain(|c| c.0 != t.title);
+                    t.chose.push((t.title.clone(), r.label.clone()));
+                    if t.chose.len() > 60 { t.chose.remove(0); }
+                    t.buzz.0 = 0.35;
+                    if r.id == "leave" { LEAVE.store(true, Relaxed); }
+                    go(format!("pick\t{}", r.id));
+                }
+            }
+            if p.pressed(XINPUT_GAMEPAD_B) || p.pressed(XINPUT_GAMEPAD_DPAD_LEFT) { go("back".into()); }
+            t.down = [None; 2];
+        } else {
+            t.held = None;
+            if t.hover.is_none_or(|h| (now - h).as_secs_f32() > 0.08) { t.hover = Some(now); if idle { go(ray("hover")); } }
+            // short and held presses of A and B
+            for (k, (b, short, long)) in [(XINPUT_GAMEPAD_A, "open", "here"), (XINPUT_GAMEPAD_B, "cancel", "stop")].into_iter().enumerate() {
+                let say = |w: &str| if k == 0 { ray(w) } else { w.to_string() };
+                let floor = k == 0 && t.model.hover.is_empty();
+                if p.pressed(b) {
+                    // on a thing the menu comes at once; only where holding means more is the release awaited
+                    if k == 0 && !floor { go(say(short)); t.buzz.0 = 0.3; } else { t.down[k] = Some(now); }
+                } else if let Some(s) = t.down[k] {
+                    if d.buttons & b.0 == 0 { go(say(short)); t.down[k] = None; t.buzz.0 = 0.25; }
+                    else if (now - s).as_secs_f32() > 0.4 { go(say(long)); t.down[k] = None; t.buzz.0 = 0.6; }
+                }
+            }
+            if p.pressed(XINPUT_GAMEPAD_X) { go("quick".into()); }
+            if p.pressed(XINPUT_GAMEPAD_Y) { go("phone".into()); }
+            if p.pressed(XINPUT_GAMEPAD_LEFT_SHOULDER) { go("next\t-1".into()); }
+            if p.pressed(XINPUT_GAMEPAD_RIGHT_SHOULDER) { go("next\t1".into()); }
+            if p.pressed(XINPUT_GAMEPAD_LEFT_THUMB) { go("speed\tround".into()); }
+            for (b, x, y) in [(XINPUT_GAMEPAD_DPAD_LEFT, -1, 0), (XINPUT_GAMEPAD_DPAD_RIGHT, 1, 0), (XINPUT_GAMEPAD_DPAD_UP, 0, 1), (XINPUT_GAMEPAD_DPAD_DOWN, 0, -1)] {
+                if p.pressed(b) {
+                    let (w, [h, wide]) = (p.camera(), *LENS.lock().unwrap());
+                    let mut s = format!("jump\t{x}\t{y}\t{}\t{}\t{}\t{h}", p.at[0] * 2.0 - 1.0, 1.0 - p.at[1] * 2.0, h * wide * if two { 0.5 } else { 1.0 });
+                    for r in w { for v in &r[..3] { s += &format!("\t{v}"); } }
+                    go(s);
+                }
+            }
+        }
+        if p.pressed(XINPUT_GAMEPAD_START) { go("speed\tpause".into()); }
+        if t.orders.len() < 12 { t.orders.append(&mut new); }
+    }
+    // a short tick, felt rather than heard
+    if let Some(d) = p.pad {
+        if (t.buzz.0 - t.buzz.1).abs() > 0.02 {
+            let v = XINPUT_VIBRATION { wLeftMotorSpeed: 0, wRightMotorSpeed: (t.buzz.0 * 65535.0) as u16 };
+            if d.id >= ps::FIRST { ps::feel(d.id, t.buzz.0, ui::COLOR[i]); } else { unsafe { XInputSetState(d.id, &v); } }
+            t.buzz.1 = t.buzz.0;
+        } else if t.buzz.0 > 0.0 { t.buzz.0 = if t.buzz.0 > 0.1 { t.buzz.0 - 0.06 } else { 0.0 }; }
+    }
+    if !t.orders.is_empty() && link::ask(i, &t.orders.join("\n")) { t.orders.clear(); }
+    open
+}
+/// Draws what belongs over the finished picture.
+pub unsafe fn paint(chain: &windows::Win32::Graphics::Dxgi::IDXGISwapChain, cams: &[Option<[[f32; 4]; 4]>; 2]) {
+    static BEGAN: Mutex<Option<Instant>> = Mutex::new(None);
+    let time = BEGAN.lock().unwrap().get_or_insert_with(Instant::now).elapsed().as_secs_f32();
+    let two = TWO.load(Relaxed);
+    let Ok(d) = chain.GetDesc() else { return };
+    let (w, h) = (d.BufferDesc.Width, d.BufferDesc.Height);
+    let (each, n) = if two { (w / 2, 2) } else { (w, 1) };
+    let (halves, bob) = {
+        let (a, mut t) = (ALL.lock().unwrap(), TALK.lock().unwrap());
+        let halves: Vec<paint::Half> = (0..n).map(|i| {
+            let mut m = t[i].model.clone();
+            m.at = t[i].at;
+            m.ps = a.p[i].pad.is_some_and(|d| d.id >= ps::FIRST);
+            m.call = if i == 1 && a.p[1].pad.is_none() { 2 } else if i == 0 && a.waiting && !two { 1 } else { 0 };
+            if t[i].shown.as_ref() != Some(&m) || t[i].size != (each, h) { ui::want(i, &m, each, h); t[i].shown = Some(m); t[i].size = (each, h); }
+            paint::Half { x: (each * i as u32) as f32, w: each as f32, at: a.p[i].at, on: a.p[i].pad.is_some() && t[i].model.menu.is_none(), cam: cams[i] }
+        }).collect();
+        let s = link::who(1);
+        (halves, (two && s.here).then(|| { let g = a.head; [g[0], g[1] + 0.30 + (time * 1.8).sin() * 0.025, g[2]] }))
+    };
+    if let Err(e) = paint::draw(chain, &halves, bob, time) {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) { log(&format!("drawing over the picture: {e:?}")); }
+    }
+}
