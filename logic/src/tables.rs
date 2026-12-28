@@ -45,6 +45,18 @@ pub unsafe fn hook(c: P) -> bool {
     for (s, f) in SLOTS.iter().zip(ours()) { let slot = (t as *mut usize).add(*s); if *slot != f { write(slot, f); } }
     known.is_none()
 }
+/// The channel everything is put together on. When Steam shows a message, its functions are changed after our turn at the end
+/// of a picture; then ours come back while the next picture is being prepared (on another channel, whose functions stay).
+pub static MAIN: AtomicUsize = AtomicUsize::new(0);
+pub unsafe fn again() {
+    let c = MAIN.load(Relaxed);
+    if c == 0 { return }
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let t = *(c as *const usize) as *const usize;
+    if t as usize != c + 8 || t.add(SLOTS[7]).read_volatile() == crate::run as usize || BUSY.swap(true, Relaxed) { return }
+    hook(c as P);
+    BUSY.store(false, Relaxed);
+}
 /// Every channel object looks alike: its first word points right behind itself, to its own table of functions.
 pub unsafe fn channels(main: P) -> Vec<P> {
     let near = |a: usize, b: usize| a.abs_diff(b) < 0x40_0000;

@@ -28,14 +28,14 @@ pub struct Talk { seen: u32, model: ui::Model, title: String, at: usize, orders:
     /// how strongly the controller still shakes, and what it was told last
     buzz: (f32, f32),
     /// where the Sim under the pointer was in the picture before
-    aimed: Option<[f32; 2]>,
+    aimed: Option<[f32; 2]>, goes: Option<([f32; 3], Option<Instant>)>,
     /// menus used before and what was chosen in them
     chose: Vec<(String, String)>,
     /// a menu was asked for and is on its way: the stick already belongs to it
     coming: Option<Instant>,
     /// since when this player is in
     since: Option<Instant> }
-const QUIET: Talk = Talk { seen: 0, model: ui::Model { name: String::new(), mood: String::new(), needs: [-1; 6], doing: vec![], clock: [0; 5], hover: String::new(), note: String::new(), menu: None, at: 0, aim: None, jump: (0, [0.0; 2]), game: None, zone: 0, family: 0, modal: false, asked: false, keys: 0, two: false, both: false, help: false, call: 0, ps: false }, title: String::new(), at: 0, orders: vec![], hover: None, held: None, shown: None, size: (0, 0), jumped: 0, to: None, down: [None; 2], buzz: (0.0, 0.0), aimed: None, chose: vec![], coming: None, since: None };
+const QUIET: Talk = Talk { seen: 0, model: ui::Model { name: String::new(), mood: String::new(), needs: [-1; 6], doing: vec![], clock: [0; 5], hover: String::new(), note: String::new(), menu: None, at: 0, aim: None, jump: (0, [0.0; 2]), game: None, zone: 0, family: 0, modal: false, asked: false, keys: 0, two: false, both: false, help: false, call: 0, ps: false }, title: String::new(), at: 0, orders: vec![], hover: None, held: None, shown: None, size: (0, 0), jumped: 0, to: None, down: [None; 2], buzz: (0.0, 0.0), aimed: None, goes: None, chose: vec![], coming: None, since: None };
 static TALK: Mutex<[Talk; 2]> = Mutex::new([QUIET; 2]);
 /// Player 2 chose to stop.
 static LEAVE: AtomicBool = AtomicBool::new(false);
@@ -47,6 +47,8 @@ static OWNER: AtomicUsize = AtomicUsize::new(2);
 /// The game shows no scene (the travel map, also opened from the phone), and who chose something last.
 pub static FLAT: AtomicBool = AtomicBool::new(false);
 static LAST: AtomicUsize = AtomicUsize::new(0);
+/// The last controller is gone: the game waits.
+static HALT: AtomicBool = AtomicBool::new(false);
 static CLOSE: Mutex<(String, i32)> = Mutex::new((String::new(), 0));
 /// The game's own screen for one player; `key` opens a part of it, `close` ends that.
 fn enter(i: usize, key: &str, zone: i32) {
@@ -118,6 +120,7 @@ pub fn every() {
     let two = a.two;
     let mut talk = TALK.lock().unwrap();
     for (i, t) in talk.iter_mut().enumerate() { hear(i, t); }
+    if HALT.swap(false, Relaxed) { talk[0].orders.push("speed\t-9".into()); }
     let a_game = GAME_UI.load(Relaxed) || talk.iter().any(|t| t.model.game.is_some());
     // View opens the game's own screen for whoever pressed it; only they get out of it again, unless their controller is gone
     let owner = OWNER.load(Relaxed);
@@ -188,6 +191,7 @@ pub fn every() {
     for (i, t) in talk.iter_mut().enumerate() { if !t.orders.is_empty() && link::ask(i, &t.orders.join("\n")) { t.orders.clear(); } }
     let (mut slip, mut smooth) = ([0f32; 3], false);
     body::start();
+    body::PAUSED.store(talk[0].model.clock[3] == 0, Relaxed);
     for (i, p) in a.p.iter_mut().enumerate() {
         let mut sim = link::who(i);
         let script = sim.at;
@@ -223,9 +227,11 @@ pub fn every() {
                 for j in 0..2 { p.at[j] += (g[j] - p.at[j]) * k; }
                 if (0..2).all(|j| (g[j] - p.at[j]).abs() < 0.002) { t.to = None; }
             }
-            // a Sim who walks takes the pointer along
+            // a Sim who walks takes the pointer along; things that stand still don't, or the pointer would leave with them when the view follows the own Sim
+            if let Some(s) = t.model.aim { if t.goes.is_none_or(|g| g.0 != s) { t.goes = Some((s, if t.goes.is_some_and(|g| (0..3).all(|k| (g.0[k] - s[k]).abs() < 0.7)) { Some(now) } else { None })); } } else { t.goes = None; }
+            let goes = t.goes.and_then(|g| g.1).is_some_and(|w| (now - w).as_secs_f32() < 0.6);
             let here = t.model.aim.and_then(|s| p.see(s, two));
-            if let (Some(n), Some(o), None, false, false) = (here, t.aimed, t.to, menu, moving) { for j in 0..2 { let m = n[j] - o[j]; if m.abs() < 0.05 { p.at[j] += m; } } }
+            if let (Some(n), Some(o), None, false, false) = (here, t.aimed, t.to, menu, moving) { if goes && n.iter().all(|v| (0.1..0.9).contains(v)) { for j in 0..2 { let m = n[j] - o[j]; if m.abs() < 0.05 { p.at[j] += m; } } } }
             t.aimed = here;
             // the pointer pushes the camera along at the edges
             let over = [(p.at[0] - 0.94).max(0.0) - (0.06 - p.at[0]).max(0.0), (p.at[1] - 0.92).max(0.0) - (0.08 - p.at[1]).max(0.0)];
@@ -295,7 +301,7 @@ fn pads(a: &mut All, now: Instant) {
         // another program is in front: what the controllers do is not for the game
         let g = if front { s.Gamepad } else { Default::default() };
         if let Some(o) = owner {
-            if !ok { log(&format!("player {} lost the controller", o + 1)); a.p[o].pad = None; a.lost[o] = Some(now); continue }
+            if !ok { log(&format!("player {} lost the controller", o + 1)); a.p[o].pad = None; a.lost[o] = Some(now); if a.p.iter().all(|p| p.pad.is_none()) { HALT.store(true, Relaxed); } continue }
             let was = a.p[o].pad.unwrap().buttons;
             a.p[o].pad = Some(Pad { id, buttons: g.wButtons.0, was, left: stick(g.sThumbLX, g.sThumbLY), right: stick(g.sThumbRX, g.sThumbRY), lt: g.bLeftTrigger as f32 / 255.0, rt: g.bRightTrigger as f32 / 255.0 });
         } else if ok && front && g.wButtons.0 & if a.p[0].pad.is_none() { XINPUT_GAMEPAD_A.0 | XINPUT_GAMEPAD_START.0 } else { XINPUT_GAMEPAD_START.0 } != 0 {

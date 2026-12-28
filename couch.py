@@ -409,7 +409,7 @@ class Couch:
         c.set_active_sim_by_id(sim.sim_id)
         import camera
         # building begins at the house, also when the Sim stands in the street
-        self.look = self.n if build and not services.current_zone().lot.is_position_on_lot(sim.position) else None
+        self.look = self.n if build else None
         camera.focus_on_sim(sim, follow=False)
     def house_view(self):
         """opening the tools stops a moving camera, so it is sent when they are there"""
