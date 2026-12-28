@@ -403,14 +403,16 @@ class Couch:
         """the game's own screen opens for one player: it shows their Sim, and the clock waits for the other player"""
         from clock import ClockSpeedMode as S, GameSpeedChangeSource as W
         g, c, sim = services.game_clock_service(), services.client_manager().get_first_client(), self.sim(p)
-        if self.lent is None: self.lent = (p, g.clock_speed)
+        if self.lent is None: self.lent = (p, g.clock_speed, c.active_sim_info.sim_id if c.active_sim_info else 0)
         g.set_clock_speed(S.PAUSED, source=W.GAMEPLAY)
-        if sim is None: return
-        c.set_active_sim_by_id(sim.sim_id)
-        import camera
         # building begins at the house, also when the Sim stands in the street
         self.look = self.n if build else None
-        camera.focus_on_sim(sim, follow=False)
+        # (a Sim at work can be looked at too)
+        i = self.info(p)
+        if i is not None: c.set_active_sim_by_id(i.sim_id)
+        import camera
+        if sim is not None: camera.focus_on_sim(sim, follow=False)
+        elif not build: camera.focus_on_lot(lerp_time=0.5)
     def house_view(self):
         """opening the tools stops a moving camera, so it is sent when they are there"""
         if self.look is None: return
@@ -423,9 +425,9 @@ class Couch:
     def unlend(self):
         from clock import GameSpeedChangeSource as W
         if self.lent is None: return
-        speed, self.lent = self.lent[1], None
+        (_, speed, was), self.lent = self.lent, None
         services.game_clock_service().set_clock_speed(speed, source=W.GAMEPLAY)
-        if self.sims[0]: services.client_manager().get_first_client().set_active_sim_by_id(self.sims[0])
+        if self.sims[0] or was: services.client_manager().get_first_client().set_active_sim_by_id(self.sims[0] or was)
     def wheel(self, p):
         """everything the game has screens for; the letters are the game's own keys"""
         i = self.info(p)
