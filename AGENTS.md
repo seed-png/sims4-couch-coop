@@ -12,7 +12,7 @@ Split-screen couch co-op for The Sims 4 in a single running game. Two parts work
 | `words.py` | Builds a word table from the player's own installed game |
 | `pads/` | Two simulated controllers for testing |
 
-Inside `logic/src/`: `twin.rs` second camera, `join.rs` puts both halves together, `play.rs` controllers and cameras, `ui.rs` and `paint.rs` what is drawn on top, `mouse.rs` the game's own screens by controller, `ps.rs` PlayStation controllers, `link.rs` the memory shared with `couch.py`, `body.rs` where a Sim is on the picture. `search.rs` and `spot.rs` are tools for finding things after a game update.
+Inside `logic/src/`: `twin.rs` second camera, `join.rs` puts both halves together, `play.rs` controllers and cameras, `ui.rs` and `paint.rs` what is drawn on top, `mouse.rs` the game's own screens by controller, `ps.rs` PlayStation controllers, `link.rs` the memory shared with `couch.py`, `body.rs` where a Sim is on the picture. `fx.rs` lets the nearer player decide which of the game's effects (splashes, smoke) run; without it the game restarts them with every picture and they pile up by the thousand. `search.rs` and `spot.rs` are tools for finding things after a game update.
 
 ## How it fits together
 
