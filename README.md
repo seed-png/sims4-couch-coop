@@ -60,7 +60,7 @@ The signs on the screen change to the PlayStation ones by themselves.
 | Right stick | Right stick | Turn and tilt the view |
 | LT / RT | L2 / R2 | Zoom |
 | Right stick press | Right stick press | Back to your Sim |
-| Left stick press | Left stick press | Game speed |
+| Left stick press | Left stick press | Next game speed (or point at a speed button at the top and press A / ✕) |
 | Menu | Options | Join, pause |
 | View | Share | The game's own screen, and back again |
 

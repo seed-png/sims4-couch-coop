@@ -256,7 +256,7 @@ unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
         if rest.len() > 4 { p.text(&format!("+{}", rest.len() - 4), at + 2.0, yy + 6.0, 40.0, 14.0, true, WHITE)?; }
     }
     if m.help {
-        let v = [("A", "Do, walk"), ("B", "Cancel"), ("X", "Needs"), ("Y", "Menu"), ("LB RB", "Change Sim"), ("=", "Pause")];
+        let v = [("A", "Do, walk"), ("B", "Cancel"), ("X", "Needs"), ("Y", "Menu"), ("LB RB", "Change Sim")];
         let l = p.hints(&v, 0.0, 0.0, false)?;
         // right of the needs where there is room, above them where not
         let hx = w - 22.0 - l - 16.0;
@@ -275,7 +275,14 @@ unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
     // once for both, across the line between the halves: each half draws its side of it
     let middle = middle(who, m.two, w);
     let from = middle - STEP * 2.0;
-    p.block(from - 5.0, BAR[0], STEP * 4.0 + 10.0, BAR[1] - BAR[0], 17.0, PANEL)?;
+    p.block(from - 45.0, BAR[0], STEP * 4.0 + 90.0, BAR[1] - BAR[0], 17.0, PANEL)?;
+    // the two buttons for it, always in sight: pause at its end, the next speed at the other
+    let y = (BAR[0] + BAR[1]) / 2.0;
+    for x in [from - 36.0, from + STEP * 4.0 + 6.0] { p.block(x, y - 11.0, 30.0, 22.0, 7.0, c(0x46525b, 1.0))?; }
+    p.sign("\u{E700}", from - 21.0, y, 12.0, WHITE)?;
+    let key = if m.ps { "L3" } else { "LS" };
+    let kw = p.width(&p.layout(key, 12.5, true, 40.0, 1.0)?)?;
+    p.text(key, from + STEP * 4.0 + 21.0 - kw / 2.0, y - 9.0, 40.0, 12.5, true, WHITE)?;
     for i in 0..4 {
         let (cx, cy, now) = (from + STEP * (i as f32 + 0.5), (BAR[0] + BAR[1]) / 2.0, speed == i as i32);
         if now { p.block(cx - 19.0, cy - 14.0, 38.0, 28.0, 14.0, c(0xf4f7f8, 0.95))?; }
