@@ -11,6 +11,7 @@ mod ps;
 mod ui;
 mod py;
 mod spot;
+mod floor;
 mod fx;
 mod twin;
 mod tables;
@@ -235,6 +236,7 @@ pub unsafe extern "C" fn before(s: P, n: usize) {
     }
     if let Ok(d) = chain.GetDesc() { SCREEN[0].store(d.BufferDesc.Width, Relaxed); SCREEN[1].store(d.BufferDesc.Height, Relaxed); }
     HIDE.store(play::ON.load(Relaxed) && !play::GAME_UI.load(Relaxed), Relaxed);
+    if n % OFTEN == 0 { let k = floor::TOOK[1].swap(0, Relaxed); let t = floor::TOOK[0].swap(0, Relaxed); if k > 0 { log(&format!("floor changed {k} times, {} us each", t / k)); } }
     if n % OFTEN == 0 { log(&format!("{lists} lists; whole {:x} screen {:?}", WHOLE.load(Relaxed), SCREEN)); }
     if n % 600 == 0 { for s in &SIZES { s.store(0, Relaxed); } }
     if side < 2 { SHOWN[side].fetch_add(1, Relaxed); }

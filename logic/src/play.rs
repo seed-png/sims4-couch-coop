@@ -201,7 +201,11 @@ pub fn every() {
         if !sim.here {
             // no Sim to look after: a free view that stays where it was, or begins at the other player's Sim
             let other = link::who(1 - i);
-            if !other.here { p.known = false; } else if !p.known { (p.look, p.known, p.follow) = (up(other.at), true, true); }
+            // (with everybody out, at work for example, the lot stays in view; no place at all = the game is loading or in its menu)
+            if !other.here && !sim.out { p.known = false; } else if !p.known {
+                p.far = if other.here { p.far } else { 16.0 };
+                (p.look, p.known, p.follow) = (up(if other.here { other.at } else { sim.at }), true, true);
+            }
         }
         if a_game { continue }
         let menu = say(i, p, &mut talk[i], two, now);

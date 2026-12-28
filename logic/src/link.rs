@@ -24,12 +24,12 @@ fn page() -> usize {
 }
 unsafe fn word<'a>(at: usize) -> &'a AtomicU32 { &*((page() + at) as *const AtomicU32) }
 #[derive(Clone, Copy, Default)]
-pub struct Who { pub at: [f32; 3], pub facing: f32, pub level: i32, pub here: bool }
+pub struct Who { pub at: [f32; 3], pub facing: f32, pub level: i32, pub here: bool, /** the Sim is out, `at` is the middle of the lot */ pub out: bool }
 pub fn who(p: usize) -> Who {
     if page() == 0 || !fresh() { return Who::default() }
     unsafe {
         let v = ((page() + 16 + p * 32) as *const [u32; 6]).read_volatile();
-        Who { at: [f32::from_bits(v[0]), f32::from_bits(v[1]), f32::from_bits(v[2])], facing: f32::from_bits(v[3]), level: v[4] as i32, here: v[5] == 1 }
+        Who { at: [f32::from_bits(v[0]), f32::from_bits(v[1]), f32::from_bits(v[2])], facing: f32::from_bits(v[3]), level: v[4] as i32, here: v[5] == 1, out: v[5] == 2 }
     }
 }
 /// How often the game's script has run.

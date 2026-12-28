@@ -18,7 +18,7 @@ static SITE: AtomicUsize = AtomicUsize::new(0);
 pub static FAIL: AtomicBool = AtomicBool::new(false);
 fn fail(why: &str) { if !FAIL.swap(true, SeqCst) { log(&format!("this game version is not supported yet: {why}")); } }
 /// Finds the one place in the game's code that looks like `CODE`.
-unsafe fn seek(code: &[Option<u8>], call: usize) -> Option<usize> {
+unsafe fn seek(name: &str, code: &[Option<u8>], call: usize) -> Option<usize> {
     let base = GetModuleHandleW(None).ok()?.0 as usize;
     let word = |a: usize| (a as *const u32).read_unaligned() as usize;
     let pe = base + word(base + 60);
@@ -44,7 +44,7 @@ unsafe fn seek(code: &[Option<u8>], call: usize) -> Option<usize> {
         }
     }
     hits.dedup();
-    if hits.len() == 1 { Some(hits[0] + call) } else { log(&format!("{} places look like the {} code", hits.len(), if call == CALL { "camera" } else { "effects" })); None }
+    if hits.len() == 1 { Some(hits[0] + call) } else { log(&format!("{} places look like the {name} code", hits.len())); None }
 }
 /// Is this really a camera as we know it? Three directions at right angles, a lens, and a view that undoes the place.
 unsafe fn known(c: *const f32) -> bool {
@@ -127,11 +127,17 @@ unsafe extern "system" fn hit(p: *mut EXCEPTION_POINTERS) -> i32 {
     let lens = c.Rdx as *const f32;
     let who = if crate::play::TWO.load(Relaxed) { t as usize % 2 } else { 0 };
     if !crate::play::ON.load(Relaxed) {
+        crate::floor::settle();
     } else if !known(lens) {
         if ODD.fetch_add(1, Relaxed) > 600 { FAIL.store(true, Relaxed); }
     } else if let Ok(a) = crate::play::ALL.try_lock() {
         ODD.store(0, Relaxed);
         core::ptr::copy_nonoverlapping(lens as *const u8, mine as *mut u8, SIZE);
+        let sim = crate::link::who(who);
+        if sim.here {
+            let other = crate::link::who(1 - who);
+            crate::floor::show(Some(sim.level), Some(if crate::play::TWO.load(Relaxed) && other.here { other.level } else { sim.level }));
+        }
         let w = a.p[who].camera();
         if let Ok(mut l) = crate::play::LENS.try_lock() { *l = [lens.byte_add(0x84).read(), lens.byte_add(0x20).read()]; l[0] = 1.0 / l[0]; }
         place(mine, &w);
@@ -152,9 +158,12 @@ pub unsafe fn every(n: usize) {
             SITE.store(1, SeqCst);
             std::thread::spawn(|| unsafe {
                 let t = std::time::Instant::now();
-                let f = if cfg!(feature = "dev") && dir().join("oldcam").exists() { None } else { seek(&CODE, CALL) };
+                let f = if cfg!(feature = "dev") && dir().join("oldcam").exists() { None } else { seek("camera", &CODE, CALL) };
                 // (not found: the split works all the same, only slower where effects are)
-                if f.is_some() { FX.store(seek(&crate::fx::CODE, crate::fx::CALL).unwrap_or(0), SeqCst); }
+                if f.is_some() {
+                    FX.store(seek("effects", &crate::fx::CODE, crate::fx::CALL).unwrap_or(0), SeqCst);
+                    crate::floor::SITE.store(seek("floor", &crate::floor::CODE, 0).unwrap_or(0), SeqCst);
+                }
                 if let Some(a) = f { log(&format!("camera code at {:x}, found in {} ms", a, t.elapsed().as_millis())); }
                 SITE.store(f.unwrap_or(2), SeqCst);
             });

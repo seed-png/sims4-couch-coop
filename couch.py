@@ -141,10 +141,20 @@ class Couch:
                 self.arrived = None
 
     # --- the shared page
+    def middle(self):
+        """the middle of the lot while it can be looked at (not while travelling)"""
+        z = services.current_zone()
+        if z is None or not z.is_zone_running or z.is_zone_shutting_down or not self.own[0]: return None
+        try: return services.active_lot().position
+        except Exception: return None
     def where(self):
         for p in (0, 1):
             s = self.sim(p)
-            if s is None: struct.pack_into('<4fiI', self.m, 16 + p * 32, 0, 0, 0, 0, 0, 0); continue
+            if s is None:
+                # 2: the Sim is out, but the place is there to look at
+                at = self.middle()
+                struct.pack_into('<4fiI', self.m, 16 + p * 32, *((at.x, at.y, at.z, 0, 0, 2) if at else (0, 0, 0, 0, 0, 0)))
+                continue
             t, f = s.position, s.forward
             struct.pack_into('<4fiI', self.m, 16 + p * 32, t.x, t.y, t.z, math.atan2(f.x, f.z), s.level, 1)
             h = self.head(s)
