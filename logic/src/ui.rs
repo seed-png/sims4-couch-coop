@@ -209,13 +209,14 @@ const NEEDS: [&str; 6] = ["\u{1F374}", "\u{26A1}", "\u{1F6BD}", "\u{1F6BF}", "\u
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
     let own = c(COLOR[who], 1.0);
+    if m.keys == 6 { return Ok(()) }
     if m.keys > 0 {
         // the game's own screen: only whose it is and the way back
-        let v: &[(&str, &str)] = match m.keys { 1 | 2 | 4 if m.modal => &[("A", "Choose"), ("B", "Back"), ("View", "Back to split screen")], 1 | 4 => &[("A", "Choose"), ("B", "Back to split screen")], 3 => &[("A", "Choose, place"), ("B", "Let go"), ("LB RB", "Turn"), ("LT RT", "Zoom"), ("View", "Back to split screen")], _ => &[("A", "Choose"), ("B", "Close"), ("LT RT", "Zoom"), ("View", "Back to split screen")] };
+        let v: &[(&str, &str)] = match m.keys { 5 => &[("A", "Choose"), ("B", "Back")], 1 | 2 | 4 if m.modal => &[("A", "Choose"), ("B", "Back"), ("View", "Back to split screen")], 1 | 4 => &[("A", "Choose"), ("B", "Back to split screen")], 3 => &[("A", "Choose, place"), ("B", "Let go"), ("LB RB", "Turn"), ("LT RT", "Zoom"), ("View", "Back to split screen")], _ => &[("A", "Choose"), ("B", "Close"), ("LT RT", "Zoom"), ("View", "Back to split screen")] };
         let name = format!("Player {}", who + 1);
         let l = 100.0 + p.hints(v, 0.0, 0.0, false)?;
         // building has its tools at the top; living has its clock at the bottom and talks in the middle of the top
-        let (bx, y) = (if m.keys > 2 { (w - l) / 2.0 } else { w * 0.27 - l / 2.0 }, match m.keys { 3 => 52.0, 4 => h - 58.0, _ => 16.0 });
+        let (bx, y) = (if m.keys == 3 || m.keys == 4 { (w - l) / 2.0 } else { w * 0.27 - l / 2.0 }, match m.keys { 3 => 52.0, 4 => h - 58.0, _ => 16.0 });
         p.block(bx - 24.0, y, l + 46.0, 38.0, 19.0, c(0x10161c, 0.90))?;
         p.block(bx - 10.0, y + 11.0, 4.0, 16.0, 2.0, own)?;
         p.text(&name, bx + 2.0, y + 7.0, 100.0, 16.0, true, WHITE)?;

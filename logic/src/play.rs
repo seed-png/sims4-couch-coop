@@ -468,7 +468,7 @@ pub unsafe fn paint(chain: &windows::Win32::Graphics::Dxgi::IDXGISwapChain, cams
             // a new player sees the buttons for a while
             if a.p[i].pad.is_none() || !a.p[i].known { t[i].since = None; } else if t[i].since.is_none() { t[i].since = Some(Instant::now()); }
             m.help = m.menu.is_none() && t[i].since.is_some_and(|s| s.elapsed().as_secs() < 20);
-            if owner < 2 { m = ui::Model { keys: match CLOSE.lock().unwrap().0.as_str() { "F1" => 3, "M" if link::fresh() => 4, "" | "M" => 2, _ => 1 }, modal: t[0].model.modal, ..Default::default() }; }
+            if owner < 2 { m = ui::Model { keys: match CLOSE.lock().unwrap().0.as_str() { "F1" => 3, /* the script is silent: a place loads, or a Sim is being made */ "M" if !link::fresh() => 6, _ if !link::fresh() => 5, "M" => 4, "" => 2, _ => 1 }, modal: t[0].model.modal, ..Default::default() }; }
             m.ps = a.p[who].pad.is_some_and(|d| d.id >= ps::FIRST);
             m.call = if i == 1 && a.p[1].pad.is_none() { 2 } else if i == 0 && a.waiting && !two { 1 } else { 0 };
             if t[i].shown.as_ref() != Some(&m) || t[i].size != (each, h) { ui::want(i, who, &m, each, h); t[i].shown = Some(m); t[i].size = (each, h); }

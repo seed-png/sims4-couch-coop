@@ -74,6 +74,7 @@ class Couch:
         self.arrived = None
         self.later = {}               # what Sims who are away shall do once back
         self.own = [0, 0]             # who they chose
+        self.guess = 0                # player 2's Sim when nobody was here to choose
         self.seen = [0, 0]
         self.sent = [None, None]
         self.words = Words()
@@ -122,8 +123,12 @@ class Couch:
             self.kept = list(self.own)
         if not self.own[0]:
             self.own[0] = c.active_sim.sim_id if c and c.active_sim in have else ids[0]
-        if not self.own[1] or self.own[1] == self.own[0]:
-            self.own[1] = next((i for i in ids if i != self.own[0]), 0)
+        if not self.own[1] or self.own[1] in (self.own[0], self.guess):
+            # somebody who is here; else somebody of the family who is out, until one is here or the player changes
+            here = next((i for i in ids if i != self.own[0]), 0)
+            away = next((i.sim_id for i in h.sim_info_gen() if i.sim_id != self.own[0] and not i.is_baby), 0)
+            self.own[1] = here or away
+            self.guess = 0 if here else away
         if self.own != self.kept:
             self.kept = list(self.own)
             m = self.memory(); m[str(h.id)] = self.own
@@ -404,6 +409,7 @@ class Couch:
             else:
                 at = ids.index(self.own[p]) if self.own[p] in ids else -int(w[0]) if int(w[0]) > 0 else 0
                 self.own[p] = ids[(at + int(w[0])) % len(ids)]
+                self.guess = 0
                 self.menu[p] = None
                 self.choose()
         elif k == 'speed':
