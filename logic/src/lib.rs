@@ -11,6 +11,7 @@ mod ps;
 mod ui;
 mod py;
 mod spot;
+mod fx;
 mod twin;
 mod tables;
 use std::{collections::HashMap, ffi::c_void, io::Write, path::PathBuf, sync::{atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed}, Mutex}};

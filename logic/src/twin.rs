@@ -18,7 +18,7 @@ static SITE: AtomicUsize = AtomicUsize::new(0);
 pub static FAIL: AtomicBool = AtomicBool::new(false);
 fn fail(why: &str) { if !FAIL.swap(true, SeqCst) { log(&format!("this game version is not supported yet: {why}")); } }
 /// Finds the one place in the game's code that looks like `CODE`.
-unsafe fn seek() -> Option<usize> {
+unsafe fn seek(code: &[Option<u8>], call: usize) -> Option<usize> {
     let base = GetModuleHandleW(None).ok()?.0 as usize;
     let word = |a: usize| (a as *const u32).read_unaligned() as usize;
     let pe = base + word(base + 60);
@@ -34,17 +34,17 @@ unsafe fn seek() -> Option<usize> {
             if windows::Win32::System::Memory::VirtualQuery(Some(a as *const _), &mut m, size_of_val(&m)) == 0 { break }
             let stop = (m.BaseAddress as usize + m.RegionSize).min(end);
             if crate::search::readable(a, 1) {
-                let from = if a > base + word(s + 12) && crate::search::readable(a - CODE.len(), 1) { a - CODE.len() + 1 } else { a };
+                let from = if a > base + word(s + 12) && crate::search::readable(a - code.len(), 1) { a - code.len() + 1 } else { a };
                 let b = core::slice::from_raw_parts(from as *const u8, stop - from);
-                for (i, w) in b.windows(CODE.len()).enumerate() {
-                    if w[0] == 0x48 && w[2] == 0x57 && w.iter().zip(&CODE).all(|(x, y)| y.is_none_or(|y| y == *x)) { hits.push(from + i); }
+                for (i, w) in b.windows(code.len()).enumerate() {
+                    if w[0] == 0x48 && Some(w[2]) == code[2] && w.iter().zip(code).all(|(x, y)| y.is_none_or(|y| y == *x)) { hits.push(from + i); }
                 }
             }
             a = stop;
         }
     }
     hits.dedup();
-    if hits.len() == 1 { Some(hits[0] + CALL) } else { log(&format!("{} places look like the camera code", hits.len())); None }
+    if hits.len() == 1 { Some(hits[0] + call) } else { log(&format!("{} places look like the {} code", hits.len(), if call == CALL { "camera" } else { "effects" })); None }
 }
 /// Is this really a camera as we know it? Three directions at right angles, a lens, and a view that undoes the place.
 unsafe fn known(c: *const f32) -> bool {
@@ -69,6 +69,8 @@ pub static TURN: AtomicU32 = AtomicU32::new(0);
 pub static ON: AtomicBool = AtomicBool::new(false);
 static VEH: AtomicUsize = AtomicUsize::new(0);
 static AT: AtomicUsize = AtomicUsize::new(0);
+/// Where the game has the viewer for its effects.
+static FX: AtomicUsize = AtomicUsize::new(0);
 
 /// The last places both cameras stood at, to recognise whose picture is being drawn.
 static EYES: [[[AtomicU32; 3]; 4]; 2] = [const { [const { [const { AtomicU32::new(0) }; 3] }; 4] }; 2];
@@ -109,7 +111,14 @@ unsafe fn place(c: *mut f32, w: &M) {
 }
 unsafe extern "system" fn hit(p: *mut EXCEPTION_POINTERS) -> i32 {
     let (r, c) = (&*(*p).ExceptionRecord, &mut *(*p).ContextRecord);
-    if r.ExceptionCode != EXCEPTION_SINGLE_STEP || c.Rip as usize != AT.load(Relaxed) { return 0; }
+    if r.ExceptionCode != EXCEPTION_SINGLE_STEP { return 0; }
+    if c.Rip as usize == FX.load(Relaxed) && c.Rip != 0 {
+        c.Dr6 = 0;
+        c.EFlags |= 0x10000;
+        crate::fx::look(c.Rsi as usize, TURN.load(Relaxed) as usize % 2, ON.load(Relaxed) && crate::play::ON.load(Relaxed) && crate::play::TWO.load(Relaxed));
+        return -1;
+    }
+    if c.Rip as usize != AT.load(Relaxed) { return 0; }
     c.Dr6 = 0;
     c.EFlags |= 0x10000;
     let t = TURN.fetch_add(1, Relaxed) + 1;
@@ -143,7 +152,9 @@ pub unsafe fn every(n: usize) {
             SITE.store(1, SeqCst);
             std::thread::spawn(|| unsafe {
                 let t = std::time::Instant::now();
-                let f = if cfg!(feature = "dev") && dir().join("oldcam").exists() { None } else { seek() };
+                let f = if cfg!(feature = "dev") && dir().join("oldcam").exists() { None } else { seek(&CODE, CALL) };
+                // (not found: the split works all the same, only slower where effects are)
+                if f.is_some() { FX.store(seek(&crate::fx::CODE, crate::fx::CALL).unwrap_or(0), SeqCst); }
                 if let Some(a) = f { log(&format!("camera code at {:x}, found in {} ms", a, t.elapsed().as_millis())); }
                 SITE.store(f.unwrap_or(2), SeqCst);
             });
@@ -156,13 +167,13 @@ pub unsafe fn every(n: usize) {
     AT.store(at, SeqCst);
     VEH.store(AddVectoredExceptionHandler(1, Some(hit)) as usize, SeqCst);
     ON.store(true, SeqCst);
-    let k = std::thread::spawn(move || unsafe { spot::arm(3, at, 0, 1) }); // it holds every thread for a moment
+    let k = std::thread::spawn(move || unsafe { let f = FX.load(SeqCst); if f != 0 { spot::arm(2, f, 0, 1); } spot::arm(3, at, 0, 1) }); // it holds every thread for a moment
     std::thread::spawn(move || log(&format!("player 2's camera is on ({} threads)", k.join().unwrap_or(0))));
 }
 pub unsafe fn stop() {
     if AT.load(SeqCst) == 0 { return }
     ON.store(false, SeqCst);
-    let _ = std::thread::spawn(|| unsafe { spot::arm(3, 0, 0, 1) }).join();
+    let _ = std::thread::spawn(|| unsafe { spot::arm(2, 0, 0, 1); spot::arm(3, 0, 0, 1) }).join();
     std::thread::sleep(std::time::Duration::from_millis(30));
     AT.store(0, SeqCst);
     RemoveVectoredExceptionHandler(VEH.swap(0, SeqCst) as *const _);
