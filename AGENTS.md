@@ -42,9 +42,10 @@ With `dev`, a file `run.py` in `%USERPROFILE%\SimsCouch` is run once inside the 
 
 - Steam turns the buttons of PlayStation controllers into keys (Options and circle become Esc). `mouse.rs` keeps those out while such a controller is connected.
 - Steam's messages make Windows rewrite the function table of the graphics channel. `tables::again()` puts our functions back.
+- The game shows its picture from helper threads at times. Call the game's own functions only from the camera's place (main thread), never from there; that crashed the game.
 - The clock's `UI_MODAL` requests tell which of the game's windows are open; build mode is the one with `Build Buy` in its name.
 
 ## Known gaps
 
-- Real controllers are untested; so are the EA app version, houses with several floors and several hours in a row
-- The message shown after a game update breaks the mod is written but untested
+- Real controllers are untested; so are the EA app version, basements and several hours in a row
+- The message shown after a game update breaks the mod was only tested by pretending (a file `oldcam` in the `SimsCouch` folder, `dev` build)

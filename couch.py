@@ -675,13 +675,13 @@ class Couch:
     def old(self):
         """the game was updated and the split does not know it yet: say so once, and leave the game alone"""
         from sims4.localization import LocalizationHelperTuning as L
-        from ui.ui_dialog_notification import UiDialogNotification as N
+        from ui.ui_dialog import UiDialogOk as N
         try:
             import sims4.core_services, build_info
             v = str(getattr(build_info, 'version', '') or '')
         except Exception: v = ''
         t = 'Split screen stopped working, probably because The Sims 4 was updated. Your game works as usual. Please report this on the mod\u2019s GitHub page%s so we can fix it%s.' % (' (%s)' % PAGE if PAGE else '', ', and mention game version ' + v if v else '')
-        N.TunableFactory().default(services.active_sim_info(), text=lambda *_: L.get_raw_text(t), title=lambda *_: L.get_raw_text('Couch co-op')).show_dialog()
+        N.TunableFactory().default(services.active_sim_info(), text=lambda *_, **__: L.get_raw_text(t), title=lambda *_, **__: L.get_raw_text('Couch co-op')).show_dialog()
     def tick(self):
         if not self.said and self.n % 40 == 11 and struct.unpack_from('<I', self.m, 2068)[0] == 1:
             self.said = True
