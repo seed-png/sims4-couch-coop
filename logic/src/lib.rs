@@ -41,6 +41,9 @@ static LAST_LIST: AtomicUsize = AtomicUsize::new(0);
 static ALMOST: AtomicUsize = AtomicUsize::new(0);
 static MENUS: AtomicUsize = AtomicUsize::new(0);
 static HIDE: AtomicBool = AtomicBool::new(false);
+/// The picture the game puts everything on before it goes to the screen, as big as the screen (`SCREEN`: width, height).
+static WHOLE: AtomicUsize = AtomicUsize::new(0);
+static SCREEN: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
 thread_local!(static MINE: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) });
 /// Frames still to write down.
 static LEFT: AtomicUsize = AtomicUsize::new(0);
@@ -112,18 +115,19 @@ pub unsafe extern "system" fn unmap(c: P, r: P, sub: u32) {
     std::mem::transmute::<usize, Unmap>(old(c, 3))(c, r, sub)
 }
 pub unsafe extern "system" fn targets(c: P, n: u32, v: *const P, z: P) {
-    if on(4) {
-        let mut s = [0u32; 3];
+    if on(4) || HIDE.load(Relaxed) {
+        let mut s = [0u32; 5];
         if n > 0 && !v.is_null() {
             if let Some(Ok(r)) = ID3D11RenderTargetView::from_raw_borrowed(&*v).map(|v| v.GetResource()) {
                 if let Ok(t) = r.cast::<ID3D11Texture2D>() {
                     let mut d = D3D11_TEXTURE2D_DESC::default();
                     t.GetDesc(&mut d);
-                    s = [d.Width, d.Height, d.Format.0 as u32];
+                    s = [d.Width, d.Height, d.Format.0 as u32, t.as_raw() as usize as u32, (t.as_raw() as usize >> 32) as u32];
                 }
             }
         }
-        note(5, n as u64, z as u64, c, bytes(s.as_ptr().cast(), 12));
+        if s[2] == 87 && s[0] == SCREEN[0].load(Relaxed) && s[1] == SCREEN[1].load(Relaxed) { WHOLE.store(s[3] as usize | (s[4] as usize) << 32, Relaxed); }
+        if LEFT.load(Relaxed) > 0 { note(5, n as u64, z as u64, c, bytes(s.as_ptr().cast(), 20)); }
     }
     std::mem::transmute::<usize, Targets>(old(c, 4))(c, n, v, z)
 }
@@ -144,8 +148,8 @@ pub unsafe extern "system" fn run(c: P, list: P, keep: i32) {
     LISTS.fetch_add(1, Relaxed);
     let before = LAST_LIST.swap(list as usize, Relaxed);
     ALMOST.store(before, Relaxed);
-    if HIDE.load(Relaxed) && list as usize == MENUS.load(Relaxed) { return; }
-    std::mem::transmute::<usize, Run>(old(c, 7))(c, list, keep)
+    let go = || std::mem::transmute::<usize, Run>(old(c, 7))(c, list, keep);
+    if HIDE.load(Relaxed) && list as usize == MENUS.load(Relaxed) { join::without(c, WHOLE.load(Relaxed) as P, &go); } else { go(); }
 }
 pub unsafe extern "system" fn update1(c: P, r: P, sub: u32, b: *const D3D11_BOX, d: *const c_void, rp: u32, dp: u32, fl: u32) {
     if on(8) && !d.is_null() { updated(c, r, b, d); }
@@ -206,9 +210,16 @@ pub unsafe extern "C" fn before(s: P, n: usize) {
     let side = SIDE.swap(2, Relaxed);
     let (side, slot) = (side & 15, side >> 4);
     let lists = LISTS.swap(0, Relaxed);
+    // the travel map has no scene: far fewer lists than a picture with one
+    static USUAL: AtomicU32 = AtomicU32::new(0);
+    static FEW: AtomicU32 = AtomicU32::new(0);
+    if side < 2 { USUAL.store(lists, Relaxed); }
+    if lists * 4 < USUAL.load(Relaxed) * 3 { FEW.fetch_add(1, Relaxed); } else { FEW.store(0, Relaxed); }
+    play::FLAT.store(FEW.load(Relaxed) > 20, Relaxed);
     if side < 2 { MENUS.store(ALMOST.load(Relaxed), Relaxed); }
+    if let Ok(d) = chain.GetDesc() { SCREEN[0].store(d.BufferDesc.Width, Relaxed); SCREEN[1].store(d.BufferDesc.Height, Relaxed); }
     HIDE.store(play::ON.load(Relaxed) && !play::GAME_UI.load(Relaxed), Relaxed);
-    if n % 600 == 0 { log(&format!("{lists} lists")); }
+    if n % 600 == 0 { log(&format!("{lists} lists; whole {:x} screen {:?}", WHOLE.load(Relaxed), SCREEN)); }
     if n % 600 == 0 { for s in &SIZES { s.store(0, Relaxed); } }
     if side < 2 { SHOWN[side].fetch_add(1, Relaxed); }
     if side < 2 && join::ON.load(Relaxed) {
@@ -217,7 +228,7 @@ pub unsafe extern "C" fn before(s: P, n: usize) {
     static CAMS: Mutex<[Option<[[f32; 4]; 4]>; 2]> = Mutex::new([None; 2]);
     let mut cams = CAMS.lock().unwrap();
     if side < 2 { cams[side] = Some(twin::camera(side, slot)); }
-    if play::ON.load(Relaxed) && side < 2 { play::paint(chain, &cams); }
+    if (play::ON.load(Relaxed) && side < 2) || play::GAME_UI.load(Relaxed) { play::paint(chain, &cams); }
     drop(cams);
     LISTS.store(0, Relaxed);
     play::every();
@@ -236,6 +247,7 @@ pub unsafe extern "C" fn before(s: P, n: usize) {
         }
     } else if n % 30 == 0 && std::fs::remove_file(dir().join("cap")).is_ok() {
         LEFT.store(3, Relaxed);
+        if let Ok(t) = chain.GetBuffer::<ID3D11Texture2D>(0) { log(&format!("screen {:x}", t.as_raw() as usize)); }
     }
 }
 #[no_mangle]

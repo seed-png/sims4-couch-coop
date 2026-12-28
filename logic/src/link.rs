@@ -82,7 +82,7 @@ pub fn unknown_game(yes: bool) { if page() != 0 { unsafe { ((page() + 2068) as *
 pub fn started() -> u32 { if page() == 0 { 0 } else { unsafe { ((page() + 2064) as *const u32).read_volatile() } } }
 /// Does the script still speak? It is silent in the main menu, on the map and while a place loads; what is on the page
 /// then is from before.
-fn fresh() -> bool {
+pub fn fresh() -> bool {
     static LAST: std::sync::Mutex<Option<(u32, std::time::Instant, bool)>> = std::sync::Mutex::new(None);
     let t = ticks();
     let mut l = LAST.lock().unwrap();

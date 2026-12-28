@@ -1,11 +1,11 @@
 //! The game's own screens (main menu, map, making a Sim, building) with a controller: it moves the mouse.
 //! Left stick = pointer, A = click (hold to drag), X = other click, B = Esc, right stick = move the view,
-//! triggers = closer / further, LB / RB = turn, Y = build / live.
+//! triggers = closer / further, LB / RB = turn.
 use crate::play::Player;
 use std::sync::Mutex;
 use windows::Win32::UI::{Input::{KeyboardAndMouse::*, XboxController::*}, WindowsAndMessaging::*};
-struct Held { left: bool, right: bool, keys: [bool; 7], rest: [f32; 2], wheel: f32, was: bool, build: bool, y: bool }
-static HELD: Mutex<Held> = Mutex::new(Held { left: false, right: false, keys: [false; 7], rest: [0.0; 2], wheel: 0.0, was: false, build: false, y: false });
+struct Held { left: bool, right: bool, keys: [bool; 7], rest: [f32; 2], wheel: f32, was: bool, wait: bool }
+static HELD: Mutex<Held> = Mutex::new(Held { left: false, right: false, keys: [false; 7], rest: [0.0; 2], wheel: 0.0, was: false, wait: false });
 unsafe fn mouse(f: MOUSE_EVENT_FLAGS, x: i32, y: i32, data: i32) {
     SendInput(&[INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: x, dy: y, mouseData: data as u32, dwFlags: f, ..Default::default() } } }], size_of::<INPUT>() as i32);
 }
@@ -13,30 +13,31 @@ unsafe fn key(v: VIRTUAL_KEY, down: bool) {
     let f = if down { KEYBD_EVENT_FLAGS(0) } else { KEYEVENTF_KEYUP };
     SendInput(&[INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: v, wScan: MapVirtualKeyW(v.0 as u32, MAPVK_VK_TO_VSC) as u16, dwFlags: f, ..Default::default() } } }], size_of::<INPUT>() as i32);
 }
-pub fn every(on: bool, p: &[Player; 2], dt: f32) {
+pub fn every(on: bool, owner: usize, begin: [f32; 2], esc: bool, p: &[Player; 2], dt: f32) {
     let mut h = HELD.lock().unwrap();
     unsafe {
         // never into another program
         let mut who = 0;
         GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut who));
         let on = on && who == std::process::id();
-        // both controllers may steer; the one doing something counts
+        // in the main menu and on loading screens both controllers steer; a screen one player opened is only theirs
         let (mut b, mut l, mut r, mut z) = (0u16, [0f32; 2], [0f32; 2], 0f32);
-        if on { for d in p.iter().filter_map(|p| p.pad) { b |= d.buttons; for k in 0..2 { l[k] += d.left[k]; r[k] += d.right[k]; } z += d.rt - d.lt; } }
+        if on { for d in p.iter().enumerate().filter(|(i, _)| owner > 1 || *i == owner).filter_map(|(_, p)| p.pad) { b |= d.buttons; for k in 0..2 { l[k] += d.left[k]; r[k] += d.right[k]; } z += d.rt - d.lt; } }
+        // the press that opened this screen is not meant for what is in it
+        if on && !h.was { h.wait = true; }
+        if b == 0 { h.wait = false; }
+        if h.wait { b = 0; }
         let has = |x: XINPUT_GAMEPAD_BUTTON_FLAGS| b & x.0 != 0;
         let (a, x) = (has(XINPUT_GAMEPAD_A), has(XINPUT_GAMEPAD_X));
         if a != h.left { mouse(if a { MOUSEEVENTF_LEFTDOWN } else { MOUSEEVENTF_LEFTUP }, 0, 0, 0); h.left = a; }
         if x != h.right { mouse(if x { MOUSEEVENTF_RIGHTDOWN } else { MOUSEEVENTF_RIGHTUP }, 0, 0, 0); h.right = x; }
-        let keys = [(VK_W, r[1] > 0.25), (VK_S, r[1] < -0.25), (VK_A, r[0] < -0.25), (VK_D, r[0] > 0.25), (VK_OEM_COMMA, has(XINPUT_GAMEPAD_LEFT_SHOULDER)), (VK_OEM_PERIOD, has(XINPUT_GAMEPAD_RIGHT_SHOULDER)), (VK_ESCAPE, has(XINPUT_GAMEPAD_B))];
+        let keys = [(VK_W, r[1] > 0.25), (VK_S, r[1] < -0.25), (VK_A, r[0] < -0.25), (VK_D, r[0] > 0.25), (VK_OEM_COMMA, has(XINPUT_GAMEPAD_LEFT_SHOULDER)), (VK_OEM_PERIOD, has(XINPUT_GAMEPAD_RIGHT_SHOULDER)), (VK_ESCAPE, esc && has(XINPUT_GAMEPAD_B))];
         for (i, (k, d)) in keys.into_iter().enumerate() { if d != h.keys[i] { key(k, d); h.keys[i] = d; } }
-        // begins in the middle: at the edge the game would slide the view away
+        // begins at what was opened, or in the middle: at the edge the game would slide the view away
         let joined = p.iter().any(|p| p.pad.is_some());
-        if on && !h.was && joined { let _ = SetCursorPos(GetSystemMetrics(SM_CXSCREEN) / 2, GetSystemMetrics(SM_CYSCREEN) / 2); }
+        if on && !h.was && joined { let _ = SetCursorPos((GetSystemMetrics(SM_CXSCREEN) as f32 * begin[0]) as i32, (GetSystemMetrics(SM_CYSCREEN) as f32 * begin[1]) as i32); }
         h.was = on && joined;
-        if !on { h.build = false; return }
-        // Y: building and back
-        let y = has(XINPUT_GAMEPAD_Y);
-        if y != h.y { if y { h.build = !h.build; } key(if h.build { VK_F2 } else { VK_F1 }, y); h.y = y; }
+        if !on { return }
         let tall = GetSystemMetrics(SM_CYSCREEN) as f32;
         let (mut mx, mut my) = (h.rest[0] + l[0] * tall * 1.15 * dt, h.rest[1] - l[1] * tall * 1.15 * dt);
         let (ix, iy) = (mx.trunc(), my.trunc());
@@ -50,6 +51,31 @@ pub fn every(on: bool, p: &[Player; 2], dt: f32) {
         h.wheel += z * 900.0 * dt;
         if h.wheel.abs() >= 120.0 { let n = (h.wheel / 120.0).trunc() * 120.0; h.wheel -= n; mouse(MOUSEEVENTF_WHEEL, 0, 0, n as i32); }
     }
+}
+/// Presses one of the game's own keys after a while, when the game is still in front.
+pub fn press(k: &str, after: u64) {
+    let v = match k { "ESC" => VK_ESCAPE, "F1" => VK_F1, "F2" => VK_F2, k => VIRTUAL_KEY(k.as_bytes()[0] as u16) };
+    std::thread::spawn(move || unsafe {
+        std::thread::sleep(std::time::Duration::from_millis(after));
+        if !front() { return }
+        for d in [true, false] { key(v, d); std::thread::sleep(std::time::Duration::from_millis(60)); }
+    });
+}
+/// The travel map has no key to close it, only the cross behind "Traveling with: (family)" at the top. The words are
+/// about as wide as they have letters, so the clicks go along that spot; beside the cross there is nothing to press.
+pub fn shut_map(letters: i32) {
+    std::thread::spawn(move || unsafe {
+        let x = GetSystemMetrics(SM_CXSCREEN) / 2 + 117 + (letters - 3) * 6;
+        for i in [0, -8, 8, -16, 16, 24] {
+            if !front() { return }
+            let _ = SetCursorPos(x + i, 22);
+            mouse(MOUSEEVENTF_MOVE, 0, 0, 0);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0);
+        }
+    });
 }
 /// Walls down, so both players see into the house: all the way up first, as the game only knows "one step".
 pub fn walls() {

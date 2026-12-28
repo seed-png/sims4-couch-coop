@@ -9,9 +9,19 @@ use windows_numerics::Vector2;
 #[derive(Clone, PartialEq, Default)]
 pub struct Row { pub id: String, pub label: String, pub off: String, pub inside: u32 }
 #[derive(Clone, PartialEq, Default)]
-pub struct Menu { pub title: String, pub text: String, pub rows: Vec<Row> }
+pub struct Menu { pub title: String, pub text: String, pub rows: Vec<Row>, pub wheel: bool }
 #[derive(Clone, PartialEq, Default)]
-pub struct Model { pub name: String, pub mood: String, pub needs: [i32; 6], pub doing: Vec<String>, pub clock: [i32; 5], pub hover: String, pub note: String, pub menu: Option<Menu>, pub at: usize, pub aim: Option<[f32; 3]>, pub jump: (i32, [f32; 2]), pub game: bool,
+pub struct Model { pub name: String, pub mood: String, pub needs: [i32; 6], pub doing: Vec<String>, pub clock: [i32; 5], pub hover: String, pub note: String, pub menu: Option<Menu>, pub at: usize, pub aim: Option<[f32; 3]>, pub jump: (i32, [f32; 2]), pub game: Option<usize>, pub zone: i32,
+    /// letters in the family's name
+    pub family: i32,
+    /// what the buttons do in the game's own screen; nothing else is drawn then
+    pub keys: u8,
+    /// the screen is split: what both share stands once, in the middle
+    pub two: bool,
+    /// the note is for both players
+    pub both: bool,
+    /// shows what the buttons do
+    pub help: bool,
     /// 1 = a second controller could join, 2 = this player's controller is gone
     pub call: u8,
     /// holds a PlayStation controller: other signs on the buttons
@@ -29,7 +39,9 @@ impl Model {
                 "H" => m.hover = g(1),
                 "A" => { let f = |i: usize| g(i).parse().unwrap_or(0.0); m.aim = Some([f(1), f(2), f(3)]); }
                 "J" => { let f = |i: usize| g(i).parse().unwrap_or(0.0); m.jump = (g(1).parse().unwrap_or(0), [f(2), f(3)]); }
-                "G" => m.game = true,
+                "G" => m.game = Some(g(1).parse().unwrap_or(2)),
+                "Z" => (m.zone, m.family) = (g(1).parse().unwrap_or(0), g(2).parse().unwrap_or(0)),
+                "W" => if let Some(x) = &mut m.menu { x.wheel = true; },
                 "N" => m.note = g(1),
                 "M" => m.menu = Some(Menu { title: g(1), ..Default::default() }),
                 "T" => if let Some(x) = &mut m.menu { x.text = g(1); },
@@ -43,7 +55,7 @@ impl Model {
 /// A finished picture: size and premultiplied BGRA.
 #[derive(Default)]
 pub struct Pixels { pub w: u32, pub h: u32, pub data: Vec<u8>, pub n: u32, pub used: f32 }
-struct Work { want: [Option<(Model, u32, u32)>; 2] }
+struct Work { want: [Option<(usize, Model, u32, u32)>; 2] }
 static WORK: Mutex<Work> = Mutex::new(Work { want: [None, None] });
 static WAKE: Condvar = Condvar::new();
 /// 0/1 = the players' panels, 2/3 = the little name at their pointer
@@ -52,9 +64,9 @@ static END: AtomicBool = AtomicBool::new(false);
 static STARTED: AtomicBool = AtomicBool::new(false);
 pub const TAG: [f32; 2] = [420.0, 44.0];
 
-pub fn want(p: usize, m: &Model, w: u32, h: u32) {
+pub fn want(p: usize, who: usize, m: &Model, w: u32, h: u32) {
     if !STARTED.swap(true, SeqCst) { std::thread::spawn(|| if let Err(e) = unsafe { work() } { crate::log(&format!("drawing texts: {e:?}")) }); }
-    if let Ok(mut g) = WORK.lock() { g.want[p] = Some((m.clone(), w, h)); }
+    if let Ok(mut g) = WORK.lock() { g.want[p] = Some((who, m.clone(), w, h)); }
     WAKE.notify_one();
 }
 pub fn stop() { END.store(true, SeqCst); WAKE.notify_all(); }
@@ -91,6 +103,62 @@ impl Pen {
         l.GetMetrics(&mut m)?;
         Ok(m.widthIncludingTrailingWhitespace.min(m.layoutWidth) / self.k)
     }
+    /// buttons with what they do, in a row; returns how wide it is (`draw` = false only measures)
+    unsafe fn hints(&self, v: &[(&str, &str)], x: f32, y: f32, draw: bool) -> Result<f32> {
+        let mut at = x;
+        for (b, t) in v {
+            if b.len() == 1 && *b != "=" {
+                if draw { self.button(b, at, y, match *b { "A" => 0x7bd88f, "B" => 0xf0776c, "X" => 0x6fb4ff, _ => 0xf5cf5b })?; }
+                at += 28.0;
+            } else {
+                let b = match (*b, self.ps) { ("LB RB", true) => "L1 R1", ("LT RT", true) => "L2 R2", ("View", true) => "Create", ("=", _) => "\u{E700}", (b, _) => b };
+                let menu = b == "\u{E700}";
+                let l = if menu { 12.0 } else { self.width(&self.layout(b, 12.5, true, 90.0, 1.0)?)? };
+                if draw {
+                    self.block(at, y, l + 14.0, 22.0, 7.0, c(0xf4f7f8, 0.92))?;
+                    if menu { self.sign(b, at + 13.0, y + 11.0, 12.0, c(0x10161c, 1.0))?; } else { self.text(b, at + 7.0, y + 2.0, l + 4.0, 12.5, true, c(0x10161c, 1.0))?; }
+                }
+                at += l + 20.0;
+            }
+            let l = self.width(&self.layout(t, 15.0, false, 260.0, 1.0)?)?;
+            if draw { self.text(t, at, y + 0.5, l + 4.0, 15.0, false, WHITE)?; }
+            at += l + 20.0;
+        }
+        Ok(at - x - 20.0)
+    }
+    /// a sign from the symbol font, its middle at x, y
+    unsafe fn sign(&self, s: &str, x: f32, y: f32, size: f32, col: D2D1_COLOR_F) -> Result<()> {
+        // two of Windows' own fonts: pictures, and the plain signs of its buttons
+        let plain = s.chars().next().is_some_and(|c| ('\u{E000}'..'\u{F8FF}').contains(&c));
+        let f = self.w.CreateTextFormat(if plain { w!("Segoe MDL2 Assets") } else { w!("Segoe UI Emoji") }, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * self.k, w!("en-us"))?;
+        f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+        f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+        let t: Vec<u16> = s.encode_utf16().collect();
+        let l = self.w.CreateTextLayout(&t, &f, size * 3.0 * self.k, size * 3.0 * self.k)?;
+        self.d.DrawTextLayout(Vector2 { X: (x - size * 1.5) * self.k, Y: (y - size * 1.5) * self.k }, &l, &self.brush(col)?, D2D1_DRAW_TEXT_OPTIONS_NONE);
+        Ok(())
+    }
+    /// a round plate with an amount (0..1) running around it, from the top to the right
+    unsafe fn ring(&self, x: f32, y: f32, size: f32, amount: f32, col: u32) -> Result<()> {
+        let (k, r, thick) = (self.k, size / 2.0, size * 0.095);
+        let (cx, cy, rr) = ((x + r) * k, (y + r) * k, (r - thick) * k);
+        let at = |a: f32| Vector2 { X: cx + a.sin() * rr, Y: cy - a.cos() * rr };
+        self.block(x, y, size, size, r, PANEL)?;
+        let all = D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: rr, radiusY: rr };
+        self.d.DrawEllipse(&all, &self.brush(c(0xffffff, 0.16))?, thick * k, None);
+        if amount >= 0.995 { self.d.DrawEllipse(&all, &self.brush(c(col, 1.0))?, thick * k, None); return Ok(()) }
+        let a = amount.max(0.02) * std::f32::consts::TAU;
+        let made = self.d.GetFactory()?;
+        let g = made.CreatePathGeometry()?;
+        let o = g.Open()?;
+        o.BeginFigure(at(0.0), D2D1_FIGURE_BEGIN_HOLLOW);
+        o.AddArc(&D2D1_ARC_SEGMENT { point: at(a), size: D2D_SIZE_F { width: rr, height: rr }, rotationAngle: 0.0, sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE, arcSize: if amount > 0.5 { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL } });
+        o.EndFigure(D2D1_FIGURE_END_OPEN);
+        o.Close()?;
+        let round = made.CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, ..Default::default() }, None)?;
+        self.d.DrawGeometry(&g, &self.brush(c(col, 1.0))?, thick * k, &round);
+        Ok(())
+    }
     /// a round button with its letter
     unsafe fn button(&self, b: &str, x: f32, y: f32, col: u32) -> Result<()> {
         let (k, r) = (self.k, 11.0);
@@ -114,34 +182,67 @@ impl Pen {
         Ok(())
     }
 }
-const NEEDS: [&str; 6] = ["Hunger", "Energy", "Bladder", "Hygiene", "Fun", "Social"];
+/// Hunger, energy, bladder, hygiene, fun, social: signs from Windows' own symbol font, drawn in one colour.
+const NEEDS: [&str; 6] = ["\u{1F374}", "\u{26A1}", "\u{1F6BD}", "\u{1F6BF}", "\u{1F3AE}", "\u{1F4AC}"];
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
     let own = c(COLOR[who], 1.0);
-    // --- the Sim
-    let (x, cw, ch) = (22.0, 330.0, if m.needs.iter().all(|v| *v < 0) { 52.0 } else { 122.0 });
-    let y = h - 22.0 - ch;
-    p.block(x, y, cw, ch, 14.0, PANEL)?;
-    p.block(x + 14.0, y + 17.0, 4.0, 18.0, 2.0, own)?;
-    let nw = p.text(&m.name, x + 26.0, y + 11.0, 170.0, 20.0, true, WHITE)?;
-    p.text(&m.mood, x + 36.0 + nw, y + 15.5, cw - nw - 50.0, 15.0, false, SOFT)?;
+    if m.keys > 0 {
+        // the game's own screen: only whose it is and the way back
+        let v: &[(&str, &str)] = match m.keys { 1 | 4 => &[("A", "Choose"), ("B", "Back to split screen")], 3 => &[("A", "Choose, place"), ("B", "Let go"), ("LB RB", "Turn"), ("LT RT", "Zoom"), ("View", "Back to split screen")], _ => &[("A", "Choose"), ("B", "Close"), ("LT RT", "Zoom"), ("View", "Back to split screen")] };
+        let name = format!("Player {}", who + 1);
+        let l = 100.0 + p.hints(v, 0.0, 0.0, false)?;
+        // building has its tools at the top, living its clock at the bottom
+        let (bx, y) = ((w - l) / 2.0, if m.keys > 2 { h - 58.0 } else { 16.0 });
+        p.block(bx - 24.0, y, l + 46.0, 38.0, 19.0, c(0x10161c, 0.90))?;
+        p.block(bx - 10.0, y + 11.0, 4.0, 16.0, 2.0, own)?;
+        p.text(&name, bx + 2.0, y + 7.0, 100.0, 16.0, true, WHITE)?;
+        p.hints(v, bx + 100.0, y + 8.0, true)?;
+        return Ok(())
+    }
+    // --- the Sim: one ring for each need, the amount runs around its sign
+    let known = m.needs.iter().any(|v| *v >= 0);
+    let (x, size, gap) = (22.0, 44.0, 6.0);
+    let ry = h - 20.0 - size;
     for (i, v) in m.needs.iter().enumerate() {
         if *v < 0 { continue }
-        let (bx, by) = (x + 16.0 + (i / 3) as f32 * 156.0, y + 46.0 + (i % 3) as f32 * 23.0);
-        p.text(NEEDS[i], bx, by, 60.0, 13.5, false, SOFT)?;
         let f = *v as f32 / 100.0;
         let col = if f > 0.5 { 0x63d471 } else if f > 0.25 { 0xf2c14e } else { 0xf0635a };
-        p.block(bx + 60.0, by + 6.5, 82.0, 7.0, 3.5, c(0xffffff, 0.16))?;
-        p.block(bx + 60.0, by + 6.5, (82.0 * f).max(7.0), 7.0, 3.5, c(col, 1.0))?;
+        p.ring(x + i as f32 * (size + gap), ry, size, f, col)?;
+        p.sign(NEEDS[i], x + i as f32 * (size + gap) + size / 2.0, ry + size / 2.0, 18.0, if f > 0.25 { WHITE } else { c(0xff9a92, 1.0) })?;
     }
-    // --- what the Sim does, the current one lowest
-    for (i, d) in m.doing.iter().take(4).enumerate() {
-        let yy = y - 34.0 * (i + 1) as f32 + 2.0;
-        let l = p.width(&p.layout(d, 15.0, i == 0, 250.0, 1.0)?)?;
-        p.block(x, yy, l + 34.0, 28.0, 14.0, if i == 0 { PANEL } else { c(0x10161c, 0.55) })?;
-        p.block(x + 12.0, yy + 11.0, 6.0, 6.0, 3.0, if i == 0 { own } else { c(0xffffff, 0.35) })?;
-        p.text(d, x + 24.0, yy + 3.0, 254.0, 15.0, i == 0, if i == 0 { WHITE } else { SOFT })?;
+    let y = if known { ry - 42.0 } else { h - 54.0 };
+    let nw = p.width(&p.layout(&m.name, 17.0, true, 200.0, 1.0)?)?;
+    let mw = if m.mood.is_empty() { 0.0 } else { p.width(&p.layout(&m.mood, 14.0, false, 160.0, 1.0)?)? + 10.0 };
+    p.block(x, y, nw + mw + 40.0, 32.0, 16.0, PANEL)?;
+    p.block(x + 13.0, y + 9.0, 4.0, 14.0, 2.0, own)?;
+    p.text(&m.name, x + 25.0, y + 3.5, 204.0, 17.0, true, WHITE)?;
+    p.text(&m.mood, x + 35.0 + nw, y + 6.0, 164.0, 14.0, false, SOFT)?;
+    // --- what the Sim does now, and how much waits behind it
+    if let Some(d) = m.doing.first() {
+        let (yy, more) = (y - 38.0, m.doing.len() - 1);
+        let l = p.width(&p.layout(d, 15.0, true, 270.0, 1.0)?)?;
+        let t = format!("+{more}");
+        let tl = if more > 0 { p.width(&p.layout(&t, 13.0, true, 60.0, 1.0)?)? + 24.0 } else { 0.0 };
+        p.block(x, yy, l + 40.0 + tl, 32.0, 16.0, PANEL)?;
+        p.block(x + 12.0, yy + 13.0, 6.0, 6.0, 3.0, own)?;
+        p.text(d, x + 25.0, yy + 4.5, l + 6.0, 15.0, true, WHITE)?;
+        if more > 0 {
+            p.block(x + l + 34.0, yy + 6.0, tl - 8.0, 20.0, 10.0, c(0xffffff, 0.16))?;
+            p.text(&t, x + l + 38.0, yy + 6.5, 60.0, 13.0, true, WHITE)?;
+        }
     }
+    if m.help {
+        let v = [("A", "Do, walk"), ("B", "Cancel"), ("X", "Needs"), ("Y", "Menu"), ("LB RB", "Change Sim"), ("=", "Pause")];
+        let l = p.hints(&v, 0.0, 0.0, false)?;
+        // right of the needs where there is room, above them where not
+        let hx = w - 22.0 - l - 16.0;
+        let hy = if hx > 350.0 { h - 53.0 } else { h - 190.0 };
+        p.block(hx - 16.0, hy - 8.0, l + 32.0, 38.0, 19.0, PANEL)?;
+        p.hints(&v, hx, hy, true)?;
+    }
+    // the line between the halves
+    if m.two { p.block(if who == 0 { w - 1.5 } else { -1.5 }, 46.0, 3.0, h, 0.0, c(0x0b0f13, 1.0))?; }
     // --- time and money
     let [hh, mm, day, speed, money] = m.clock;
     let t = format!("{} {}:{:02} {}", DAYS[day.rem_euclid(7) as usize], (hh + 11) % 12 + 1, mm, if hh < 12 { "AM" } else { "PM" });
@@ -149,12 +250,18 @@ unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
     let cash: String = { let d = money.to_string(); let n = d.len(); d.chars().enumerate().flat_map(|(i, c)| (i > 0 && (n - i) % 3 == 0).then_some(',').into_iter().chain([c])).collect() };
     let all = format!("{t}    \u{a7}{cash}{}{s}", if s.is_empty() { "" } else { "    " });
     let l = p.width(&p.layout(&all, 15.0, false, 360.0, 1.0)?)?;
-    p.block(w - 22.0 - l - 28.0, 22.0, l + 28.0, 32.0, 16.0, PANEL)?;
-    p.text(&all, w - 22.0 - l - 14.0, 27.0, 364.0, 15.0, false, WHITE)?;
+    // once for both, across the line between the halves: each half draws its side of it
+    let middle = if !m.two { w / 2.0 } else if who == 0 { w } else { 0.0 };
+    p.block(middle - l / 2.0 - 16.0, 14.0, l + 32.0, 32.0, 16.0, PANEL)?;
+    p.text(&all, middle - l / 2.0, 19.0, l + 6.0, 15.0, false, WHITE)?;
     if !m.note.is_empty() {
-        let l = p.width(&p.layout(&m.note, 17.0, false, w - 120.0, 1.0)?)?;
-        p.block((w - l) / 2.0 - 20.0, 74.0, l + 40.0, 40.0, 20.0, PANEL)?;
-        p.text(&m.note, (w - l) / 2.0, 82.0, l + 4.0, 17.0, false, WHITE)?;
+        let t = p.layout(&m.note, 16.0, false, 520.0, 3.0)?;
+        let mut tm = DWRITE_TEXT_METRICS::default();
+        t.GetMetrics(&mut tm)?;
+        let (l, tall) = (tm.width / p.k, (tm.height / p.k).min(66.0));
+        let left = if m.both { middle } else { w / 2.0 } - l / 2.0;
+        p.block(left - 20.0, 58.0, l + 40.0, tall + 18.0, 18.0, PANEL)?;
+        p.d.DrawTextLayout(Vector2 { X: left * p.k, Y: 67.0 * p.k }, &t, &p.brush(WHITE)?, D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
     if m.call > 0 {
         let t = if m.call == 1 { "Player 2: press       to join" } else { "Controller lost. Press       to carry on" };
@@ -168,7 +275,8 @@ unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
         for i in 0..3 { p.block(bx + at + 7.0, by + 7.5 + i as f32 * 4.5, 10.0, 2.0, 1.0, c(0x10161c, 1.0))?; }
     }
     // --- the menu
-    if let Some(u) = &m.menu {
+    if let Some(u) = m.menu.as_ref().filter(|u| u.wheel) { wheel(p, own, u, m, w, h)?; }
+    if let Some(u) = m.menu.as_ref().filter(|u| !u.wheel) {
         const SHOW: usize = 9;
         let (mw, rh) = (430.0, 44.0);
         let tl = p.layout(&u.text, 16.0, false, mw - 44.0, 12.0)?;
@@ -205,8 +313,40 @@ unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
     }
     Ok(())
 }
+/// What the sign of a choice in a wheel is.
+fn icon(id: &str) -> &'static str {
+    match id {
+        "nHunger" => NEEDS[0], "nEnergy" => NEEDS[1], "nBladder" => NEEDS[2], "nHygiene" => NEEDS[3], "nFun" => NEEDS[4], "nSocial" => NEEDS[5],
+        "kI" => "\u{1F392}", "kL" => "\u{1F4C8}", "kJ" => "\u{1F4BC}", "kR" => "\u{1F465}", "kG" => "\u{2B50}", "kY" => "\u{1F464}", "phone" => "\u{E8EA}",
+        "kM" => "\u{1F5FA}", "kF2" => "\u{1F528}", "kESC" => "\u{E713}", "leave" => "\u{1F6AA}", _ => "\u{1F6D1}",
+    }
+}
+/// Choices in a circle: the stick points at one, its name stands in the middle.
+unsafe fn wheel(p: &Pen, own: D2D1_COLOR_F, u: &Menu, m: &Model, w: f32, h: f32) -> Result<()> {
+    let (cx, cy, far, n) = (w / 2.0, h / 2.0, 172.0, u.rows.len().max(1) as f32);
+    for (i, r) in u.rows.iter().enumerate() {
+        let (a, on) = (i as f32 / n * std::f32::consts::TAU, i == m.at);
+        let (x, y, s) = (cx + a.sin() * far, cy - a.cos() * far, if on { 78.0 } else { 64.0 });
+        let need = NEEDS.iter().position(|v| *v == icon(&r.id)).and_then(|k| m.needs.get(k)).filter(|v| **v >= 0);
+        if let Some(v) = need {
+            let f = *v as f32 / 100.0;
+            if on { p.block(x - s / 2.0 - 4.0, y - s / 2.0 - 4.0, s + 8.0, s + 8.0, s, own)?; }
+            p.ring(x - s / 2.0, y - s / 2.0, s, f, if f > 0.5 { 0x63d471 } else if f > 0.25 { 0xf2c14e } else { 0xf0635a })?;
+        } else { p.block(x - s / 2.0, y - s / 2.0, s, s, s / 2.0, if on { own } else { c(0x10161c, 0.86) })?; }
+        p.sign(icon(&r.id), x, y, if on { 32.0 } else { 26.0 }, if on && need.is_none() { c(0x0c1216, 1.0) } else { WHITE })?;
+    }
+    let middle = |s: &str, y: f32, size: f32, bold: bool, col| -> Result<()> { let l = p.width(&p.layout(s, size, bold, 190.0, 1.0)?)?; p.text(s, cx - l / 2.0, y, l + 6.0, size, bold, col).map(|_| ()) };
+    p.block(cx - 108.0, cy - 58.0, 216.0, 116.0, 26.0, c(0x10161c, 0.90))?;
+    middle(&u.title, cy - 48.0, 14.0, false, SOFT)?;
+    middle(u.rows.get(m.at).map_or("", |r| &r.label), cy - 24.0, 20.0, true, WHITE)?;
+    p.button("A", cx - 82.0, cy + 19.0, 0x7bd88f)?;
+    p.text(if u.rows.first().is_some_and(|r| r.id.starts_with('n')) { "Do it" } else { "Open" }, cx - 55.0, cy + 19.5, 60.0, 14.0, false, SOFT)?;
+    p.button("B", cx + 14.0, cy + 19.0, 0xf0776c)?;
+    p.text("Close", cx + 41.0, cy + 19.5, 60.0, 14.0, false, SOFT)?;
+    Ok(())
+}
 unsafe fn tag(p: &Pen, m: &Model) -> Result<f32> {
-    if m.hover.is_empty() || m.menu.is_some() { return Ok(0.0) }
+    if m.keys > 0 || m.hover.is_empty() || m.menu.is_some() { return Ok(0.0) }
     let l = p.width(&p.layout(&m.hover, 16.0, true, TAG[0] - 70.0, 1.0)?)?;
     p.block(0.0, 4.0, l + 54.0, 32.0, 16.0, PANEL)?;
     p.button("A", 6.0, 9.0, 0x7bd88f)?;
@@ -243,13 +383,13 @@ unsafe fn work() -> Result<()> {
         };
         if END.load(SeqCst) { return Ok(()) }
         for (i, j) in jobs.into_iter().enumerate() {
-            let Some((m, w, h)) = j else { continue };
+            let Some((who, m, w, h)) = j else { continue };
             let k = h as f32 / 1080.0;
             let was = last[i].as_ref();
             // the name at the pointer changes often and is small; the panels only when something in them changed
-            if was.is_none_or(|l| l.0.hover != m.hover || l.0.menu.is_some() != m.menu.is_some() || l.0.ps != m.ps || l.2 != h) { draw((TAG[0] * k) as u32, (TAG[1] * k) as u32, k, m.ps, &|p| tag(p, &m), &DONE[2 + i])?; }
+            if was.is_none_or(|l| l.0.hover != m.hover || l.0.menu.is_some() != m.menu.is_some() || l.0.ps != m.ps || l.0.keys != m.keys || l.2 != h) { draw((TAG[0] * k) as u32, (TAG[1] * k) as u32, k, m.ps, &|p| tag(p, &m), &DONE[2 + i])?; }
             let same = was.is_some_and(|l| { let mut a = l.0.clone(); a.hover = m.hover.clone(); a == m && l.1 == w && l.2 == h });
-            if !same { draw(w, h, k, m.ps, &|p| panels(p, i, &m, w as f32 / k, h as f32 / k).map(|_| 0.0), &DONE[i])?; }
+            if !same { draw(w, h, k, m.ps, &|p| panels(p, who, &m, w as f32 / k, h as f32 / k).map(|_| 0.0), &DONE[i])?; }
             last[i] = Some((m, w, h));
         }
     }

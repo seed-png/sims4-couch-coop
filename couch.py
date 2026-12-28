@@ -81,7 +81,8 @@ class Couch:
         self.asks = [None, None]
         self.aim = [None, None]       # the thing under each pointer
         self.jump = ['', '']
-        self.big = None               # a window only the game itself can show
+        self.big = None               # a window only the game itself can show: its number and the player it is about
+        self.lent = None              # the game's own screen belongs to one player: who, and the speed before
         self.n = 0
         self.errors = 0
         self.seen = [struct.unpack_from('<I', self.m, ASK + p * ROOM)[0] for p in (0, 1)]
@@ -309,7 +310,7 @@ class Couch:
     def order(self, p, w):
         k, w = w[0], w[1:]
         sim = self.sim(p)
-        if sim is None and k not in ('next', 'speed', 'quick', 'pick', 'back', 'cancel', 'stop', 'hover', 'open', 'jump') and not (k == 'pick' and self.asks[p]): return
+        if sim is None and k not in ('next', 'speed', 'quick', 'pick', 'back', 'cancel', 'stop', 'hover', 'open', 'jump', 'game', 'done', 'wheel') and not (k == 'pick' and self.asks[p]): return
         if k == 'hover':
             o, floor = self.pointed(p, w)
             self.aim[p] = o
@@ -321,10 +322,9 @@ class Couch:
         elif k == 'here':
             o, floor = self.pointed(p, w)
             if floor: self.open(p, None, floor)
-        elif k == 'game':
-            # the game's own view opens where the player was
-            import camera
-            camera.focus_on_sim(sim, follow=False)
+        elif k == 'game': self.lend(p)
+        elif k == 'done': self.unlend()
+        elif k == 'wheel': self.wheel(p)
         elif k == 'jump': self.leap(p, [float(x) for x in w])
         elif k == 'quick': self.quick(p)
         elif k == 'stop':
@@ -335,6 +335,7 @@ class Couch:
             self.asks[p] = None
         elif k == 'pick' and self.menu[p]:
             m, i = self.menu[p], w[0]
+            if i[0] == 'k': self.menu[p] = None; return self.lend(p)
             if i[0] == 'n':
                 self.menu[p] = None
                 if sim is None:
@@ -380,6 +381,31 @@ class Couch:
             now = order.index(g.clock_speed) if g.clock_speed in order else 1
             to = 1 if w[0] == 'pause' and now == 0 else 0 if w[0] == 'pause' else (now % 3) + 1 if w[0] == 'round' else max(0, min(3, now + int(w[0])))
             g.set_clock_speed(order[to], source=W.GAMEPLAY)
+    def lend(self, p):
+        """the game's own screen opens for one player: it shows their Sim, and the clock waits for the other player"""
+        from clock import ClockSpeedMode as S, GameSpeedChangeSource as W
+        g, c, sim = services.game_clock_service(), services.client_manager().get_first_client(), self.sim(p)
+        if self.lent is None: self.lent = (p, g.clock_speed)
+        g.set_clock_speed(S.PAUSED, source=W.GAMEPLAY)
+        if sim is None: return
+        c.set_active_sim_by_id(sim.sim_id)
+        import camera
+        camera.focus_on_sim(sim, follow=False)
+    def unlend(self):
+        from clock import GameSpeedChangeSource as W
+        if self.lent is None: return
+        speed, self.lent = self.lent[1], None
+        services.game_clock_service().set_clock_speed(speed, source=W.GAMEPLAY)
+        if self.sims[0]: services.client_manager().get_first_client().set_active_sim_by_id(self.sims[0])
+    def wheel(self, p):
+        """everything the game has screens for; the letters are the game's own keys"""
+        i = self.info(p)
+        rows = [['Inventory', 'kI'], ['Skills', 'kL'], ['Career', 'kJ'], ['Relationships', 'kR'], ['Aspiration', 'kG'], ['About ' + i.first_name if i else 'About', 'kY'],
+                ['Phone', 'phone'], ['Map', 'kM'], ['Build and buy', 'kF2'], ['Game menu', 'kESC']] + ([['Leave the game', 'leave']] if p == 1 else [])
+        self.round(p, i.first_name if i else '', rows)
+    def round(self, p, title, rows):
+        self.menu[p] = {'title': title, 'path': [], 'rows': [[r[0], r[1], 0, '', 0] for r in rows], 'items': [], 'sim': self.sim(p), 'n': self.n,
+                        'text': ['M\t' + title, 'W'] + ['I\t%s\t%s\t\t0' % (r[1], r[0]) for r in rows]}
     def go(self, p, floor):
         """one press on the floor walks there"""
         n = self.menu[p]
@@ -449,9 +475,7 @@ class Couch:
         if sim is None: return self.plan(p)
         v = sorted((c.get_value(), type(c).__name__[7:]) for c in sim.commodity_tracker if type(c).__name__.lower()[7:] in self.NEEDS and type(c).__name__.lower().startswith('motive_'))
         say = self.SAY
-        rows = [[say.get(n, n), 'n' + n, 0, '', 0] for x, n in v] + [['Phone', 'phone', 0, '', 1], ['Stop everything', 'stop', 0, '', 0]] + ([['Leave the game', 'leave', 0, '', 0]] if p == 1 else [])
-        self.menu[p] = {'title': sim.sim_info.first_name + ' could...', 'path': [], 'rows': rows, 'items': [], 'sim': sim, 'n': self.n,
-                        'text': ['M\t%s could...' % sim.sim_info.first_name] + ['I\t%s\t%s\t\t%d' % (r[1], r[0], r[4]) for r in rows]}
+        self.round(p, sim.sim_info.first_name + ' could...', [[say.get(n, n), 'n' + n] for x, n in v] + [['Stop everything', 'stop']])
     def solve(self, p, sim, need):
         # the same steps the game takes when a need is clicked with the mouse
         import autonomy.autonomy_request as ar, autonomy.autonomy_modes as am
@@ -480,7 +504,8 @@ class Couch:
     def status(self, p):
         sim = self.sim(p)
         g, t = services.game_clock_service(), services.time_service().sim_now
-        clock_ = 'C\t%d\t%d\t%d\t%d\t%d' % (t.hour(), t.minute(), int(t.day()), int(g.clock_speed), services.active_household().funds.money)
+        zone = 'Z\t%d\t%d\n' % (services.current_zone_id() & 0x7fffffff, len(services.active_household().name))
+        clock_ = zone + 'C\t%d\t%d\t%d\t%d\t%d' % (t.hour(), t.minute(), int(t.day()), int(g.clock_speed), services.active_household().funds.money)
         if sim is None: return self.away(p) + '\n' + clock_
         v = {}
         for c in sim.commodity_tracker:
@@ -496,7 +521,7 @@ class Couch:
     def dialogs(self):
         """a question the game asks goes to the player whose Sim it is about"""
         d = services.ui_dialog_service()._active_dialogs
-        if self.big not in d: self.big = None
+        if self.big and self.big[0] not in d: self.big = None
         for p in (0, 1):
             if self.asks[p] and self.asks[p][0] not in d: self.asks[p] = None
         for i, x in list(d.items()):
@@ -505,7 +530,7 @@ class Couch:
             p = 1 if who and who in (self.sims[1], self.own[1]) else 0
             if self.asks[p]: continue
             m = x.build_msg()
-            if m.HasField('picker_data') or m.multi_picker_data.ByteSize() or len(m.text_input): self.big = i; continue
+            if m.HasField('picker_data') or m.multi_picker_data.ByteSize() or len(m.text_input): self.big = (i, p); continue
             title, text = self.words.say(m.title) if m.HasField('title') else '', self.words.say(m.text)
             rows = ['I\ti%d\t%s\t\t0' % (r.choice_id, self.words.say(r.text)) for r in m.choices]
             self.asks[p] = (i, '\n'.join(['M\t' + (title or 'Question'), 'T\t' + text] + rows), len(rows))
@@ -514,7 +539,7 @@ class Couch:
         """a notice (skill reached, bill arrived...) goes to the half of the Sim it is about"""
         who = getattr(d.owner, 'sim_id', 0) if d.owner is not None else 0
         t = ' '.join(x for x in (self.words.say(m.title) if m.HasField('title') else '', self.words.say(m.text)) if x)
-        if len(t) > 110: t = t[:107].rsplit(' ', 1)[0] + '...'
+        if len(t) > 190: t = t[:187].rsplit(' ', 1)[0] + '...'
         for p in ((0,) if who and who in (self.sims[0], self.own[0]) else (1,) if who and who in (self.sims[1], self.own[1]) else (0, 1)): self.note[p] = (t, time.time() + 7)
     def old(self):
         """the game was updated and the split does not know it yet: say so once, and leave the game alone"""
@@ -543,7 +568,7 @@ class Couch:
             a = self.aim[p]
             if a is not None and a.position is not None: t.append('A\t%f\t%f\t%f' % (a.position.x, a.position.y + (1.0 if a.is_sim else 0.35), a.position.z))
             if self.jump[p]: t.append(self.jump[p])
-            if self.big is not None: t.append('G')
+            if self.big is not None: t.append('G\t%d' % self.big[1])
             if self.note[p][1] > time.time(): t.append('N\t' + self.note[p][0])
             if self.asks[p] and self.asks[p][2]: t.append(self.asks[p][1])
             elif self.menu[p]: t += self.menu[p]['text']
