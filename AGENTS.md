@@ -31,11 +31,20 @@ Inside `logic/src/`: `twin.rs` second camera, `join.rs` puts both halves togethe
 
 ## Building
 
-`cargo build --release` on Windows gives the loader, `cargo build --release -p logic` the working part. At run time everything lives in `%USERPROFILE%\SimsCouch`.
+- **For players:** `python tools/release.py` builds both files, keeps folder names of your PC out of them, and packs the zip into `dist/`. They go into `Game\Bin` as `dxgi.dll` and `couchcoop.dll`.
+- **For development:** build the loader with `cargo build --release --lib --features dev` and the working part with `cargo build --release -p logic --features dev`. This loader takes the working part from `%USERPROFILE%\SimsCouch\logic.dll` and loads it again whenever that file changes, while the game runs.
+
+With `dev`, a file `run.py` in `%USERPROFILE%\SimsCouch` is run once inside the game's Python and its output lands in `ran`. Errors of `couch.py` land in `errors.txt`, everything else in `log.txt`.
+
+`pads.exe` makes two simulated controllers, steered by the file `pads` in the same folder. With a file `one` there is only one controller, with a file `ds4` the second is a PlayStation 4 pad.
+
+## Good to know
+
+- Steam turns the buttons of PlayStation controllers into keys (Options and circle become Esc). `mouse.rs` keeps those out while such a controller is connected.
+- Steam's messages make Windows rewrite the function table of the graphics channel. `tables::again()` puts our functions back.
+- The clock's `UI_MODAL` requests tell which of the game's windows are open; build mode is the one with `Build Buy` in its name.
 
 ## Known gaps
 
-- No installer
-- Real controllers and the PlayStation button signs are untested in the game
-- Long sessions, leaving and rejoining, and two floors need more testing
+- Real controllers are untested; so are the EA app version, houses with several floors and several hours in a row
 - The message shown after a game update breaks the mod is written but untested

@@ -17,7 +17,7 @@ fn boot(n: usize) {
 }
 pub unsafe fn every(n: usize) {
     boot(n);
-    if n % 10 != 0 || BUSY.load(Relaxed) { return }
+    if !cfg!(feature = "dev") || n % 10 != 0 || BUSY.load(Relaxed) { return }
     let p = dir().join("run.py");
     let Ok(code) = std::fs::read_to_string(&p) else { return };
     let _ = std::fs::remove_file(&p);

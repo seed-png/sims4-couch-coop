@@ -8,3 +8,4 @@ __pycache__/
 *.ts4script
 tt.txt
 words.txt
+dist/

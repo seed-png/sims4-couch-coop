@@ -273,7 +273,7 @@ pub fn every() {
     if two && !TWO.load(Relaxed) { crate::mouse::walls(); }
     TWO.store(two, Relaxed);
     crate::mouse::park(two, dt);
-    if a.beat % 600 == 1 { log(&format!("in front {} pads {:?} game {game} waiting {}", crate::mouse::front(), a.p.map(|p| p.pad.map(|d| (d.id, d.buttons))), a.waiting)); }
+    if a.beat as usize % crate::OFTEN == 1 { log(&format!("in front {} pads {:?} game {game} waiting {}", crate::mouse::front(), a.p.map(|p| p.pad.map(|d| (d.id, d.buttons))), a.waiting)); }
     ON.store(!game && !crate::twin::FAIL.load(Relaxed) && a.p.iter().any(|p| p.pad.is_some()), Relaxed);
 }
 fn up(p: [f32; 3]) -> [f32; 3] { [p[0], p[1] + 1.1, p[2]] }

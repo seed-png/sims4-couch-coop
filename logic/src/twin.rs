@@ -134,7 +134,7 @@ unsafe extern "system" fn hit(p: *mut EXCEPTION_POINTERS) -> i32 {
 }
 pub unsafe fn every(n: usize) {
     if n % 30 != 0 { return }
-    let on = n > 200 && !dir().join("notwin").exists();
+    let on = n > 200 && !(cfg!(feature = "dev") && dir().join("notwin").exists());
     let on = on && !FAIL.load(Relaxed);
     if on == (AT.load(Relaxed) != 0) { return }
     if !on { stop(); return }
@@ -143,7 +143,7 @@ pub unsafe fn every(n: usize) {
             SITE.store(1, SeqCst);
             std::thread::spawn(|| unsafe {
                 let t = std::time::Instant::now();
-                let f = if dir().join("oldcam").exists() { None } else { seek() };
+                let f = if cfg!(feature = "dev") && dir().join("oldcam").exists() { None } else { seek() };
                 if let Some(a) = f { log(&format!("camera code at {:x}, found in {} ms", a, t.elapsed().as_millis())); }
                 SITE.store(f.unwrap_or(2), SeqCst);
             });

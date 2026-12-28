@@ -18,6 +18,8 @@ use tables::{old, SLOTS};
 use windows::{core::*, Win32::Graphics::{Direct3D11::*, Dxgi::*}};
 
 pub type P = *mut c_void;
+/// Every how many pictures the log tells how things go: a few times an hour is enough for a report.
+pub const OFTEN: usize = if cfg!(feature = "dev") { 600 } else { 60000 };
 pub fn dir() -> PathBuf { PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("SimsCouch") }
 pub fn log(s: &str) {
     if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(dir().join("log.txt")) { let _ = writeln!(f, "{s}"); }
@@ -205,11 +207,11 @@ pub unsafe extern "C" fn before(s: P, n: usize) {
     }
     for c in known.iter() { tables::hook(*c as P); }
     drop(known);
-    if n % 600 == 0 {
+    if n % OFTEN == 0 {
         log(&format!("on {} two {} turn {} ticks {} sims {:?} {:?}", play::ON.load(Relaxed), play::TWO.load(Relaxed), twin::TURN.load(Relaxed), link::ticks(), link::who(0).at, link::who(1).at));
         static T: Mutex<Option<std::time::Instant>> = Mutex::new(None);
         let was = T.lock().unwrap().replace(std::time::Instant::now());
-        if let Some(w) = was { log(&format!("{:.0} pictures a second; player 1 {}, player 2 {}", 600.0 / w.elapsed().as_secs_f32(), SHOWN[0].swap(0, Relaxed), SHOWN[1].swap(0, Relaxed))); }
+        if let Some(w) = was { log(&format!("{:.0} pictures a second; player 1 {}, player 2 {}", OFTEN as f32 / w.elapsed().as_secs_f32(), SHOWN[0].swap(0, Relaxed), SHOWN[1].swap(0, Relaxed))); }
     }
     join::ON.store(play::TWO.load(Relaxed), Relaxed);
     let side = SIDE.swap(2, Relaxed);
@@ -232,7 +234,7 @@ pub unsafe extern "C" fn before(s: P, n: usize) {
     }
     if let Ok(d) = chain.GetDesc() { SCREEN[0].store(d.BufferDesc.Width, Relaxed); SCREEN[1].store(d.BufferDesc.Height, Relaxed); }
     HIDE.store(play::ON.load(Relaxed) && !play::GAME_UI.load(Relaxed), Relaxed);
-    if n % 600 == 0 { log(&format!("{lists} lists; whole {:x} screen {:?}", WHOLE.load(Relaxed), SCREEN)); }
+    if n % OFTEN == 0 { log(&format!("{lists} lists; whole {:x} screen {:?}", WHOLE.load(Relaxed), SCREEN)); }
     if n % 600 == 0 { for s in &SIZES { s.store(0, Relaxed); } }
     if side < 2 { SHOWN[side].fetch_add(1, Relaxed); }
     if side < 2 && join::ON.load(Relaxed) {
@@ -247,6 +249,11 @@ pub unsafe extern "C" fn before(s: P, n: usize) {
     play::every();
     twin::every(n);
     py::every(n);
+    #[cfg(feature = "dev")]
+    tools(chain, n);
+}
+#[cfg(feature = "dev")]
+unsafe fn tools(chain: &IDXGISwapChain, n: usize) {
     search::every();
     spot::every(n);
     if n % 30 == 0 { search::orders(); }

@@ -5,7 +5,7 @@ import clock, services
 SIZE = 1 << 17
 MENU, ASK, ROOM = 4096, 65536, 16384     # texts to the screen, orders from the controllers, room for each player
 
-PAGE = ''        # address of the mod's GitHub page, once there is one
+PAGE = 'github.com/seed-png/sims4-couch-coop'
 
 class Words:
     """the game's own texts"""
@@ -344,7 +344,7 @@ class Couch:
         elif k == 'wheel': self.wheel(p)
         elif k == 'jump': self.leap(p, [float(x) for x in w])
         elif k == 'quick': self.quick(p)
-        elif k == 'stop':
+        elif k == 'stop' and sim is not None:
             for i in list(self.doing(sim)): i.cancel_user(cancel_reason_msg='Couch co-op')
         elif k == 'phone': self.open(p, None, None, True)
         elif k == 'pick' and self.asks[p] is not None:

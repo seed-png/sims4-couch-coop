@@ -89,6 +89,14 @@ unsafe fn before(s: P) {
     let n = FRAME.fetch_add(1, Relaxed);
     if n == 0 { log("first picture"); }
     let mut now = NOW.lock().unwrap();
+    // for players: the file beside this one, once
+    #[cfg(not(feature = "dev"))]
+    if n == 0 {
+        let p = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join("couchcoop.dll"))).unwrap_or_default();
+        *now = LoadLibraryW(&HSTRING::from(p.as_os_str())).ok().and_then(|h| Some((std::time::UNIX_EPOCH, std::mem::transmute(GetProcAddress(h, s!("before"))?), None)));
+        log(if now.is_some() { "couchcoop.dll loaded" } else { "couchcoop.dll is missing: copy it beside dxgi.dll" });
+    }
+    #[cfg(feature = "dev")]
     if n % 60 == 0 {
         if let Ok(t) = std::fs::metadata(dir().join("logic.dll")).and_then(|m| m.modified()) {
             if now.as_ref().is_none_or(|(was, ..)| *was != t) {
