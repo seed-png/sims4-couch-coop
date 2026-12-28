@@ -159,6 +159,10 @@ class Couch:
         try: name = str(s.posture).lower()
         except Exception: name = ''
         low = next((v for k, v in self.LOW if name.startswith(k)), 1.0)
+        # lying on the grass counts as standing for the game; there the deed tells it
+        try:
+            if low == 1.0 and any(k in type(i).__name__.lower() for i in s.si_state for k in ('stargaz', 'cloudgaz', 'moonbath', 'sunbath')): low = 0.4
+        except Exception: pass
         try:
             import sims4.hash_util
             j = s.get_joint_transform_for_joint(sims4.hash_util.hash32('b__Head__')).translation
@@ -397,7 +401,7 @@ class Couch:
             g = services.game_clock_service()
             order = [S.PAUSED, S.NORMAL, S.SPEED2, S.SPEED3]
             now = order.index(g.clock_speed) if g.clock_speed in order else 1
-            to = 1 if w[0] == 'pause' and now == 0 else 0 if w[0] == 'pause' else (now % 3) + 1 if w[0] == 'round' else max(0, min(3, now + int(w[0])))
+            to = int(w[0][1:]) if w[0][:1] == '=' else 1 if w[0] == 'pause' and now == 0 else 0 if w[0] == 'pause' else (now % 3) + 1 if w[0] == 'round' else max(0, min(3, now + int(w[0])))
             g.set_clock_speed(order[to], source=W.GAMEPLAY)
     def lend(self, p, build=False):
         """the game's own screen opens for one player: it shows their Sim, and the clock waits for the other player"""
@@ -566,7 +570,8 @@ class Couch:
         if not sim.queue.can_queue_visible_interaction(): return self.tell(p, sim.sim_info.first_name + ' has enough to do')
         x = InteractionContext(sim, InteractionContext.SOURCE_AUTONOMY, Priority.High, bucket=InteractionBucketType.DEFAULT)
         r = ar.AutonomyRequest(sim, autonomy_mode=am.FullAutonomy, commodity_list=[stat], context=x, consider_scores_of_zero=True, posture_behavior=ar.AutonomyPostureBehavior.IGNORE_SI_STATE, is_script_request=True, allow_opportunity_cost=False, autonomy_mode_label_override='AutoSolveMotive')
-        got = services.autonomy_service().find_best_action(r)
+        try: got = services.autonomy_service().find_best_action(r)
+        except AssertionError: got = None              # the game trips over its own sums when everything is right beside the Sim
         if got is None or not AffordanceObjectPair.execute_interaction(got): self.tell(p, 'Nothing here helps with that')
     def doing(self, sim):
         r = [i for i in sim.get_all_running_and_queued_interactions() if i.visible and i.is_super and not i.is_finishing]

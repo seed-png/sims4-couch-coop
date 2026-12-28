@@ -23,6 +23,8 @@ pub struct Model { pub name: String, pub mood: String, pub needs: [i32; 6], pub 
     pub keys: u8,
     /// the screen is split: what both share stands once, in the middle
     pub two: bool,
+    /// the speed button each player's pointer is on
+    pub hot: [Option<usize>; 2],
     /// the note is for both players
     pub both: bool,
     /// shows what the buttons do
@@ -71,6 +73,19 @@ static END: AtomicBool = AtomicBool::new(false);
 static STARTED: AtomicBool = AtomicBool::new(false);
 pub const TAG: [f32; 2] = [420.0, 44.0];
 
+/// The four speed buttons stand across the line between the halves: how wide one is, and how high they begin and end.
+const STEP: f32 = 42.0;
+const BAR: [f32; 2] = [12.0, 46.0];
+/// Where the middle of the top is for one half that is `w` wide.
+fn middle(who: usize, two: bool, w: f32) -> f32 { if !two { w / 2.0 } else if who == 0 { w } else { 0.0 } }
+/// The speed button under a pointer, how far the pointer may go past the edge of its half to reach them all, and whether it
+/// is close to them; `wide` = the whole screen's width by its height.
+pub fn bar(who: usize, at: [f32; 2], two: bool, wide: f32) -> (Option<usize>, f32, bool) {
+    let w = 1080.0 * wide * if two { 0.5 } else { 1.0 };
+    let (x, y) = (at[0] * w - middle(who, two, w) + STEP * 2.0, at[1] * 1080.0);
+    let on = (0.0..STEP * 4.0).contains(&x) && y < BAR[1] + 4.0;
+    (on.then_some((x / STEP) as usize), if two { STEP * 1.8 / w } else { 0.0 }, y < 110.0 && (x - STEP * 2.0).abs() < 150.0)
+}
 pub fn want(p: usize, who: usize, m: &Model, w: u32, h: u32) {
     if !STARTED.swap(true, SeqCst) { std::thread::spawn(|| if let Err(e) = unsafe { work() } { crate::log(&format!("drawing texts: {e:?}")) }); }
     if let Ok(mut g) = WORK.lock() { g.want[p] = Some((who, m.clone(), w, h)); }
@@ -254,27 +269,42 @@ unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
     // --- time and money
     let [hh, mm, day, speed, money] = m.clock;
     let t = format!("{} {}:{:02} {}", DAYS[day.rem_euclid(7) as usize], (hh + 11) % 12 + 1, mm, if hh < 12 { "AM" } else { "PM" });
-    let s = ["Paused", "", "Fast", "Faster"][speed.clamp(0, 3) as usize];
     let cash: String = { let d = money.to_string(); let n = d.len(); d.chars().enumerate().flat_map(|(i, c)| (i > 0 && (n - i) % 3 == 0).then_some(',').into_iter().chain([c])).collect() };
-    let all = format!("{t}    \u{a7}{cash}{}{s}", if s.is_empty() { "" } else { "    " });
+    let all = format!("{t}    \u{a7}{cash}");
     let l = p.width(&p.layout(&all, 15.0, false, 360.0, 1.0)?)?;
     // once for both, across the line between the halves: each half draws its side of it
-    let middle = if !m.two { w / 2.0 } else if who == 0 { w } else { 0.0 };
-    p.block(middle - l / 2.0 - 16.0, 14.0, l + 32.0, 32.0, 16.0, PANEL)?;
-    p.text(&all, middle - l / 2.0, 19.0, l + 6.0, 15.0, false, WHITE)?;
+    let middle = middle(who, m.two, w);
+    let from = middle - STEP * 2.0;
+    p.block(from - 5.0, BAR[0], STEP * 4.0 + 10.0, BAR[1] - BAR[0], 17.0, PANEL)?;
+    for i in 0..4 {
+        let (cx, cy, now) = (from + STEP * (i as f32 + 0.5), (BAR[0] + BAR[1]) / 2.0, speed == i as i32);
+        if now { p.block(cx - 19.0, cy - 14.0, 38.0, 28.0, 14.0, c(0xf4f7f8, 0.95))?; }
+        // the pointer of a player draws a line around the button in that player's colour
+        for (j, x) in m.hot.iter().enumerate() {
+            if *x != Some(i) { continue }
+            let (o, k) = (if j == 1 && m.hot[0] == *x { 3.0 } else { 0.0 }, p.k); // both on one button: one line inside the other
+            let r = D2D_RECT_F { left: (cx - 19.0 + o) * k, top: (cy - 14.0 + o) * k, right: (cx + 19.0 - o) * k, bottom: (cy + 14.0 - o) * k };
+            p.d.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: (14.0 - o) * k, radiusY: (14.0 - o) * k }, &p.brush(c(COLOR[j], 1.0))?, 3.0 * k, None);
+        }
+        let ink = if now { c(0x10161c, 1.0) } else { WHITE };
+        if i == 0 { for x in [-5.0, 1.5] { p.block(cx + x, cy - 5.5, 3.5, 11.0, 1.0, ink)?; } }
+        else { for k in 0..i { p.sign("\u{F5B0}", cx + (k as f32 - (i as f32 - 1.0) / 2.0) * 8.0, cy, 11.0, ink)?; } }
+    }
+    p.block(middle - l / 2.0 - 16.0, 51.0, l + 32.0, 32.0, 16.0, PANEL)?;
+    p.text(&all, middle - l / 2.0, 56.0, l + 6.0, 15.0, false, WHITE)?;
     if !m.note.is_empty() {
         let t = p.layout(&m.note, 16.0, false, 520.0, 3.0)?;
         let mut tm = DWRITE_TEXT_METRICS::default();
         t.GetMetrics(&mut tm)?;
         let (l, tall) = (tm.width / p.k, (tm.height / p.k).min(66.0));
         let left = if m.both { middle } else { w / 2.0 } - l / 2.0;
-        p.block(left - 20.0, 58.0, l + 40.0, tall + 18.0, 18.0, PANEL)?;
-        p.d.DrawTextLayout(Vector2 { X: left * p.k, Y: 67.0 * p.k }, &t, &p.brush(WHITE)?, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        p.block(left - 20.0, 92.0, l + 40.0, tall + 18.0, 18.0, PANEL)?;
+        p.d.DrawTextLayout(Vector2 { X: left * p.k, Y: 101.0 * p.k }, &t, &p.brush(WHITE)?, D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
     if m.call > 0 {
         let t = if m.call == 1 { "Player 2: press       to join" } else { "Controller lost. Press       to carry on" };
         let l = p.width(&p.layout(t, 18.0, true, 500.0, 1.0)?)?;
-        let (bx, by) = ((w - l) / 2.0, 124.0);
+        let (bx, by) = ((w - l) / 2.0, 190.0);
         p.block(bx - 20.0, by - 9.0, l + 40.0, 44.0, 22.0, PANEL)?;
         p.text(t, bx, by, l + 6.0, 18.0, true, WHITE)?;
         // the pause button: three lines

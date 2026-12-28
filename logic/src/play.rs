@@ -35,7 +35,7 @@ pub struct Talk { seen: u32, model: ui::Model, title: String, at: usize, orders:
     coming: Option<Instant>,
     /// since when this player is in
     since: Option<Instant> }
-const QUIET: Talk = Talk { seen: 0, model: ui::Model { name: String::new(), mood: String::new(), needs: [-1; 6], doing: vec![], clock: [0; 5], hover: String::new(), note: String::new(), menu: None, at: 0, aim: None, jump: (0, [0.0; 2]), game: None, zone: 0, family: 0, modal: false, asked: false, keys: 0, two: false, both: false, help: false, call: 0, ps: false }, title: String::new(), at: 0, orders: vec![], hover: None, held: None, shown: None, size: (0, 0), jumped: 0, to: None, down: [None; 2], buzz: (0.0, 0.0), aimed: None, goes: None, chose: vec![], coming: None, since: None };
+const QUIET: Talk = Talk { seen: 0, model: ui::Model { name: String::new(), mood: String::new(), needs: [-1; 6], doing: vec![], clock: [0; 5], hover: String::new(), note: String::new(), menu: None, at: 0, aim: None, jump: (0, [0.0; 2]), game: None, zone: 0, family: 0, modal: false, asked: false, keys: 0, two: false, hot: [None; 2], both: false, help: false, call: 0, ps: false }, title: String::new(), at: 0, orders: vec![], hover: None, held: None, shown: None, size: (0, 0), jumped: 0, to: None, down: [None; 2], buzz: (0.0, 0.0), aimed: None, goes: None, chose: vec![], coming: None, since: None };
 static TALK: Mutex<[Talk; 2]> = Mutex::new([QUIET; 2]);
 /// Player 2 chose to stop.
 static LEAVE: AtomicBool = AtomicBool::new(false);
@@ -197,7 +197,7 @@ pub fn every() {
         let script = sim.at;
         if sim.here { sim.at = body::at(i, sim.at); }
         if i == 1 { slip = std::array::from_fn(|k| sim.at[k] - script[k]); smooth = sim.at != script; }
-        if sim.here && !p.known { (p.look, p.known, p.turn) = (up(sim.at), true, sim.facing + 0.6); }
+        if sim.here && !p.known { (p.look, p.known, p.turn, p.follow, p.at) = (up(sim.at), true, sim.facing + 0.6, true, [0.5, 0.5]); }
         if !sim.here {
             // no Sim to look after: a free view that stays where it was, or begins at the other player's Sim
             let other = link::who(1 - i);
@@ -234,8 +234,12 @@ pub fn every() {
             if let (Some(n), Some(o), None, false, false) = (here, t.aimed, t.to, menu, moving) { if goes && n.iter().all(|v| (0.1..0.9).contains(v)) { for j in 0..2 { let m = n[j] - o[j]; if m.abs() < 0.05 { p.at[j] += m; } } } }
             t.aimed = here;
             // the pointer pushes the camera along at the edges
-            let over = [(p.at[0] - 0.94).max(0.0) - (0.06 - p.at[0]).max(0.0), (p.at[1] - 0.92).max(0.0) - (0.08 - p.at[1]).max(0.0)];
-            p.at = [p.at[0].clamp(0.02, 0.98), p.at[1].clamp(0.03, 0.97)];
+            let (_, past, near) = ui::bar(i, p.at, two, LENS.lock().unwrap()[1]);
+            let mut over = [(p.at[0] - 0.94).max(0.0) - (0.06 - p.at[0]).max(0.0), (p.at[1] - 0.92).max(0.0) - (0.08 - p.at[1]).max(0.0)];
+            // (not on the way to the speed buttons; those may be reached past the line between the halves)
+            if near && !menu { over = [0.0; 2]; }
+            let past = if near && !menu && p.at[1] < 0.05 { past } else { -0.02 };
+            p.at = [p.at[0].clamp(if i == 1 { -past } else { 0.02 }, if i == 0 { 1.0 + past } else { 0.98 }), p.at[1].clamp(0.03, 0.97)];
             if (over[0] != 0.0 && d.left[0] != 0.0) || (over[1] != 0.0 && d.left[1] != 0.0) {
                 p.follow = false;
                 let (s, c) = p.turn.sin_cos();
@@ -385,9 +389,16 @@ fn say(i: usize, p: &Player, t: &mut Talk, two: bool, now: Instant) -> bool {
             t.down = [None; 2];
         } else {
             t.held = None;
-            if t.hover.is_none_or(|h| (now - h).as_secs_f32() > 0.08) { t.hover = Some(now); if idle { go(ray("hover")); } }
+            // on a speed button A presses that, not what lies behind it
+            let bar = ui::bar(i, p.at, two, LENS.lock().unwrap()[1]).0;
+            if let Some(n) = bar {
+                (t.model.hover, t.model.aim) = (String::new(), None);
+                if p.pressed(XINPUT_GAMEPAD_A) { go(format!("speed\t={n}")); t.buzz.0 = 0.3; }
+            }
+            if bar.is_none() && t.hover.is_none_or(|h| (now - h).as_secs_f32() > 0.08) { t.hover = Some(now); if idle { go(ray("hover")); } }
             // short and held presses of A and B
             for (k, (b, short, long)) in [(XINPUT_GAMEPAD_A, "open", "here"), (XINPUT_GAMEPAD_B, "cancel", "stop")].into_iter().enumerate() {
+                if k == 0 && bar.is_some() { t.down[0] = None; continue }
                 let say = |w: &str| if k == 0 { ray(w) } else { w.to_string() };
                 let floor = k == 0 && t.model.hover.is_empty();
                 if p.pressed(b) {
@@ -439,11 +450,14 @@ pub unsafe fn paint(chain: &windows::Win32::Graphics::Dxgi::IDXGISwapChain, cams
     let (each, n) = if two { (w / 2, 2) } else { (w, 1) };
     let (halves, bob) = {
         let (a, mut t) = (ALL.lock().unwrap(), TALK.lock().unwrap());
+        let wide = LENS.lock().unwrap()[1];
+        let hot = std::array::from_fn(|i| if i < n as usize && owner > 1 && a.p[i].pad.is_some() && t[i].model.menu.is_none() { ui::bar(i, a.p[i].at, two, wide).0 } else { None });
         let halves: Vec<paint::Half> = (0..n).map(|i| {
             let who = if owner < 2 { owner } else { i };
             let mut m = t[who].model.clone();
             m.at = t[i].at;
             (m.two, m.both, m.clock) = (two, two && t[0].model.note == t[1].model.note, t[0].model.clock);
+            m.hot = hot;
             // a new player sees the buttons for a while
             if a.p[i].pad.is_none() || !a.p[i].known { t[i].since = None; } else if t[i].since.is_none() { t[i].since = Some(Instant::now()); }
             m.help = m.menu.is_none() && t[i].since.is_some_and(|s| s.elapsed().as_secs() < 20);
@@ -451,7 +465,7 @@ pub unsafe fn paint(chain: &windows::Win32::Graphics::Dxgi::IDXGISwapChain, cams
             m.ps = a.p[who].pad.is_some_and(|d| d.id >= ps::FIRST);
             m.call = if i == 1 && a.p[1].pad.is_none() { 2 } else if i == 0 && a.waiting && !two { 1 } else { 0 };
             if t[i].shown.as_ref() != Some(&m) || t[i].size != (each, h) { ui::want(i, who, &m, each, h); t[i].shown = Some(m); t[i].size = (each, h); }
-            paint::Half { x: (each * i as u32) as f32, w: each as f32, at: a.p[i].at, on: owner > 1 && a.p[i].pad.is_some() && t[i].model.menu.is_none(), cam: cams[i] }
+            paint::Half { x: (each * i as u32) as f32, w: each as f32, at: a.p[i].at, on: owner > 1 && a.p[i].pad.is_some() && t[i].model.menu.is_none() && hot[i as usize].is_none(), cam: cams[i] }
         }).collect();
         let s = link::who(1);
         (halves, (two && s.here).then(|| { let g = a.head; [g[0], g[1] + 0.30 + (time * 1.8).sin() * 0.025, g[2]] }))
