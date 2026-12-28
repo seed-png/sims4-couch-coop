@@ -18,7 +18,7 @@ pub struct Model { pub name: String, pub mood: String, pub needs: [i32; 6], pub 
     /// letters in the family's name
     pub family: i32,
     /// a window of the game waits for an answer
-    pub modal: bool,
+    pub modal: bool, pub asked: bool,
     /// what the buttons do in the game's own screen; nothing else is drawn then
     pub keys: u8,
     /// the screen is split: what both share stands once, in the middle
@@ -45,7 +45,7 @@ impl Model {
                 "A" => { let f = |i: usize| g(i).parse().unwrap_or(0.0); m.aim = Some([f(1), f(2), f(3)]); }
                 "J" => { let f = |i: usize| g(i).parse().unwrap_or(0.0); m.jump = (g(1).parse().unwrap_or(0), [f(2), f(3)]); }
                 "G" => m.game = Some(g(1).parse().unwrap_or(2)),
-                "Z" => (m.zone, m.family, m.modal) = (g(1).parse().unwrap_or(0), g(2).parse().unwrap_or(0), g(3) == "1"),
+                "Z" => (m.zone, m.family, m.modal, m.asked) = (g(1).parse().unwrap_or(0), g(2).parse().unwrap_or(0), g(3) != "0", g(3) == "2"),
                 "U" => if let Some(x) = &mut m.menu { x.sub = [g(1), g(2)]; },
                 "O" => if let Some(r) = m.menu.as_mut().and_then(|x| x.rows.last_mut()) { r.ring = Some(Ring { part: g(1).parse().unwrap_or(0), count: g(2), mid: g(3) }); },
                 "W" => if let Some(x) = &mut m.menu { x.wheel = true; },
@@ -196,11 +196,11 @@ unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
     let own = c(COLOR[who], 1.0);
     if m.keys > 0 {
         // the game's own screen: only whose it is and the way back
-        let v: &[(&str, &str)] = match m.keys { 1 | 4 if m.modal => &[("A", "Choose"), ("B", "Back"), ("View", "Back to split screen")], 1 | 4 => &[("A", "Choose"), ("B", "Back to split screen")], 3 => &[("A", "Choose, place"), ("B", "Let go"), ("LB RB", "Turn"), ("LT RT", "Zoom"), ("View", "Back to split screen")], _ => &[("A", "Choose"), ("B", "Close"), ("LT RT", "Zoom"), ("View", "Back to split screen")] };
+        let v: &[(&str, &str)] = match m.keys { 1 | 2 | 4 if m.modal => &[("A", "Choose"), ("B", "Back"), ("View", "Back to split screen")], 1 | 4 => &[("A", "Choose"), ("B", "Back to split screen")], 3 => &[("A", "Choose, place"), ("B", "Let go"), ("LB RB", "Turn"), ("LT RT", "Zoom"), ("View", "Back to split screen")], _ => &[("A", "Choose"), ("B", "Close"), ("LT RT", "Zoom"), ("View", "Back to split screen")] };
         let name = format!("Player {}", who + 1);
         let l = 100.0 + p.hints(v, 0.0, 0.0, false)?;
         // building has its tools at the top; living has its clock at the bottom and talks in the middle of the top
-        let (bx, y) = (if m.keys > 2 { (w - l) / 2.0 } else { w * 0.27 - l / 2.0 }, if m.keys > 2 { h - 58.0 } else { 16.0 });
+        let (bx, y) = (if m.keys > 2 { (w - l) / 2.0 } else { w * 0.27 - l / 2.0 }, match m.keys { 3 => 52.0, 4 => h - 58.0, _ => 16.0 });
         p.block(bx - 24.0, y, l + 46.0, 38.0, 19.0, c(0x10161c, 0.90))?;
         p.block(bx - 10.0, y + 11.0, 4.0, 16.0, 2.0, own)?;
         p.text(&name, bx + 2.0, y + 7.0, 100.0, 16.0, true, WHITE)?;

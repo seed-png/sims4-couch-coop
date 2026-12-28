@@ -13,6 +13,15 @@ unsafe fn key(v: VIRTUAL_KEY, down: bool) {
     let f = if down { KEYBD_EVENT_FLAGS(0) } else { KEYEVENTF_KEYUP };
     SendInput(&[INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: v, wScan: MapVirtualKeyW(v.0 as u32, MAPVK_VK_TO_VSC) as u16, dwFlags: f, ..Default::default() } } }], size_of::<INPUT>() as i32);
 }
+/// Where the picture of the game (the window in front) lies on the desktop: left, top, width, height.
+fn area() -> [i32; 4] {
+    let mut i = WINDOWINFO { cbSize: size_of::<WINDOWINFO>() as u32, ..Default::default() };
+    unsafe {
+        let ok = GetWindowInfo(GetForegroundWindow(), &mut i).is_ok();
+        let r = i.rcClient;
+        if ok && r.right > r.left && r.bottom > r.top { [r.left, r.top, r.right - r.left, r.bottom - r.top] } else { [0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)] }
+    }
+}
 pub fn every(on: bool, owner: usize, begin: [f32; 2], esc: bool, p: &[Player; 2], dt: f32) {
     let mut h = HELD.lock().unwrap();
     unsafe {
@@ -35,10 +44,11 @@ pub fn every(on: bool, owner: usize, begin: [f32; 2], esc: bool, p: &[Player; 2]
         for (i, (k, d)) in keys.into_iter().enumerate() { if d != h.keys[i] { key(k, d); h.keys[i] = d; } }
         // begins at what was opened, or in the middle: at the edge the game would slide the view away
         let joined = p.iter().any(|p| p.pad.is_some());
-        if on && !h.was && joined { let _ = SetCursorPos((GetSystemMetrics(SM_CXSCREEN) as f32 * begin[0]) as i32, (GetSystemMetrics(SM_CYSCREEN) as f32 * begin[1]) as i32); }
+        if on && !h.was && joined { let g = area(); let _ = SetCursorPos(g[0] + (g[2] as f32 * begin[0]) as i32, g[1] + (g[3] as f32 * begin[1]) as i32); }
         h.was = on && joined;
         if !on { return }
-        let tall = GetSystemMetrics(SM_CYSCREEN) as f32;
+        let g = area();
+        let tall = g[3] as f32;
         let (mut mx, mut my) = (h.rest[0] + l[0] * tall * 1.15 * dt, h.rest[1] - l[1] * tall * 1.15 * dt);
         let (ix, iy) = (mx.trunc(), my.trunc());
         (mx, my) = (mx - ix, my - iy);
@@ -46,7 +56,7 @@ pub fn every(on: bool, owner: usize, begin: [f32; 2], esc: bool, p: &[Player; 2]
         if ix != 0.0 || iy != 0.0 {
             // straight to the place, so Windows' own pointer speed doesn't interfere
             let mut q = Default::default();
-            if GetCursorPos(&mut q).is_ok() { let _ = SetCursorPos(q.x + ix as i32, q.y + iy as i32); mouse(MOUSEEVENTF_MOVE, 0, 0, 0); }
+            if GetCursorPos(&mut q).is_ok() { let _ = SetCursorPos((q.x + ix as i32).clamp(g[0], g[0] + g[2] - 1), (q.y + iy as i32).clamp(g[1], g[1] + g[3] - 1)); mouse(MOUSEEVENTF_MOVE, 0, 0, 0); }
         }
         h.wheel += z * 900.0 * dt;
         if h.wheel.abs() >= 120.0 { let n = (h.wheel / 120.0).trunc() * 120.0; h.wheel -= n; mouse(MOUSEEVENTF_WHEEL, 0, 0, n as i32); }
@@ -83,7 +93,8 @@ pub fn shut_map(letters: i32) {
         let k = size();
         for i in [0, -8, 8, -16, 16, 24] {
             if !front() { return }
-            let _ = SetCursorPos(GetSystemMetrics(SM_CXSCREEN) / 2 + ((117 + (letters - 3) * 6 + i) as f32 * k) as i32, (22.0 * k) as i32);
+            let g = area();
+            let _ = SetCursorPos(g[0] + g[2] / 2 + ((117 + (letters - 3) * 6 + i) as f32 * k) as i32, g[1] + (22.0 * k) as i32);
             mouse(MOUSEEVENTF_MOVE, 0, 0, 0);
             std::thread::sleep(std::time::Duration::from_millis(50));
             mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0);
@@ -112,8 +123,8 @@ pub fn park(split: bool, dt: f32) {
     unsafe {
         let mut p = windows::Win32::Foundation::POINT::default();
         if GetCursorPos(&mut p).is_err() || !front() { return }
-        let (w, h) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-        let to = [w / 20, h - h / 80];
+        let g = area();
+        let to = [g[0] + g[2] / 20, g[1] + g[3] - g[3] / 80];
         if [p.x, p.y] == to { return }
         // somebody uses the mouse: only once it lies still
         r.1 = if [p.x, p.y] == r.0 || r.1 > 8.0 { r.1 + dt } else { 0.0 };

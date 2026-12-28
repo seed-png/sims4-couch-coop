@@ -35,7 +35,7 @@ pub struct Talk { seen: u32, model: ui::Model, title: String, at: usize, orders:
     coming: Option<Instant>,
     /// since when this player is in
     since: Option<Instant> }
-const QUIET: Talk = Talk { seen: 0, model: ui::Model { name: String::new(), mood: String::new(), needs: [-1; 6], doing: vec![], clock: [0; 5], hover: String::new(), note: String::new(), menu: None, at: 0, aim: None, jump: (0, [0.0; 2]), game: None, zone: 0, family: 0, modal: false, keys: 0, two: false, both: false, help: false, call: 0, ps: false }, title: String::new(), at: 0, orders: vec![], hover: None, held: None, shown: None, size: (0, 0), jumped: 0, to: None, down: [None; 2], buzz: (0.0, 0.0), aimed: None, chose: vec![], coming: None, since: None };
+const QUIET: Talk = Talk { seen: 0, model: ui::Model { name: String::new(), mood: String::new(), needs: [-1; 6], doing: vec![], clock: [0; 5], hover: String::new(), note: String::new(), menu: None, at: 0, aim: None, jump: (0, [0.0; 2]), game: None, zone: 0, family: 0, modal: false, asked: false, keys: 0, two: false, both: false, help: false, call: 0, ps: false }, title: String::new(), at: 0, orders: vec![], hover: None, held: None, shown: None, size: (0, 0), jumped: 0, to: None, down: [None; 2], buzz: (0.0, 0.0), aimed: None, chose: vec![], coming: None, since: None };
 static TALK: Mutex<[Talk; 2]> = Mutex::new([QUIET; 2]);
 /// Player 2 chose to stop.
 static LEAVE: AtomicBool = AtomicBool::new(false);
@@ -131,8 +131,33 @@ pub fn every() {
         CLOSE.lock().unwrap().0 = "M".into();
         talk[i].orders.push("game".into());
     }
+    // the game itself says something (at arrival for example): nobody would see it behind the split screen
+    static SAYS: Mutex<Option<Instant>> = Mutex::new(None);
+    static POP: AtomicBool = AtomicBool::new(false);
+    if inside || !talk[0].model.modal || talk[0].model.asked || !link::fresh() || !ON.load(Relaxed) { *SAYS.lock().unwrap() = None; } else {
+        let since = *SAYS.lock().unwrap().get_or_insert(now);
+        if (now - since).as_secs_f32() > 1.5 {
+            let i = LAST.load(Relaxed);
+            enter(i, "", talk[i].model.zone);
+            POP.store(true, Relaxed);
+            talk[i].orders.push("game".into());
+            *SAYS.lock().unwrap() = None;
+        }
+    }
+    let inside = GAME_UI.load(Relaxed);
+    if !inside { POP.store(false, Relaxed); }
     let modal = inside && link::fresh() && talk[0].model.modal;
-    let menu = inside && CLOSE.lock().unwrap().0 == "ESC";
+    // building: Esc lets go of a thing, but with empty hands it opens the game's menu; nobody asked for that
+    static LET: Mutex<Option<(Instant, u8)>> = Mutex::new(None);
+    if inside && CLOSE.lock().unwrap().0 == "F1" {
+        let mut l = LET.lock().unwrap();
+        if !modal { if owner < 2 && a.p[owner].pressed(XINPUT_GAMEPAD_B) { *l = Some((now, 0)); } }
+        // (the menu takes no key while it slides in)
+        else if let Some((t, n)) = *l {
+            if (now - t).as_secs_f32() > 0.5 { crate::mouse::press("ESC", 0); log(&format!("building: closed the menu, {}", n + 1)); *l = (n < 2).then_some((now, n + 1)); }
+        }
+    }
+    let menu = inside && (CLOSE.lock().unwrap().0 == "ESC" || POP.load(Relaxed));
     static MODAL: AtomicBool = AtomicBool::new(false);
     let was = MODAL.swap(modal, Relaxed);
     // who wants out, when the next Esc is due, how many there were
@@ -267,7 +292,8 @@ fn pads(a: &mut All, now: Instant) {
         let mut s = XINPUT_STATE::default();
         let ok = if real { ps::state(id).map(|g| if front { s.Gamepad = g; }).is_some() } else { unsafe { XInputGetState(id, &mut s) == 0 } };
         a.taken[id as usize] = ok;
-        let g = s.Gamepad;
+        // another program is in front: what the controllers do is not for the game
+        let g = if front { s.Gamepad } else { Default::default() };
         if let Some(o) = owner {
             if !ok { log(&format!("player {} lost the controller", o + 1)); a.p[o].pad = None; a.lost[o] = Some(now); continue }
             let was = a.p[o].pad.unwrap().buttons;
@@ -413,7 +439,7 @@ pub unsafe fn paint(chain: &windows::Win32::Graphics::Dxgi::IDXGISwapChain, cams
             // a new player sees the buttons for a while
             if a.p[i].pad.is_none() || !a.p[i].known { t[i].since = None; } else if t[i].since.is_none() { t[i].since = Some(Instant::now()); }
             m.help = m.menu.is_none() && t[i].since.is_some_and(|s| s.elapsed().as_secs() < 20);
-            if owner < 2 { m = ui::Model { keys: match CLOSE.lock().unwrap().0.as_str() { "F1" => 3, "M" if link::fresh() => 4, "" | "M" => 2, _ => 1 }, ..Default::default() }; }
+            if owner < 2 { m = ui::Model { keys: match CLOSE.lock().unwrap().0.as_str() { "F1" => 3, "M" if link::fresh() => 4, "" | "M" => 2, _ => 1 }, modal: t[0].model.modal, ..Default::default() }; }
             m.ps = a.p[who].pad.is_some_and(|d| d.id >= ps::FIRST);
             m.call = if i == 1 && a.p[1].pad.is_none() { 2 } else if i == 0 && a.waiting && !two { 1 } else { 0 };
             if t[i].shown.as_ref() != Some(&m) || t[i].size != (each, h) { ui::want(i, who, &m, each, h); t[i].shown = Some(m); t[i].size = (each, h); }

@@ -70,6 +70,8 @@ class Couch:
         self.said = False
         self.goal = [None, None]
         self.zone = 0
+        self.look = None
+        self.arrived = None
         self.later = {}               # what Sims who are away shall do once back
         self.own = [0, 0]             # who they chose
         self.seen = [0, 0]
@@ -102,7 +104,10 @@ class Couch:
         except Exception: return {}
     def choose(self):
         z = services.current_zone_id()
-        if z != self.zone: self.zone, self.menu, self.aim, self.asks, self.big = z, [None, None], [None, None], [None, None], None
+        if z != self.zone:
+            self.zone, self.menu, self.aim, self.asks, self.big = z, [None, None], [None, None], [None, None], None
+            # they travelled from the map one of them had opened: what was put aside for that is put back here
+            self.arrived, self.lent = (self.n, self.lent[1]) if self.lent else None, None
         have = self.household()
         ids = [s.sim_id for s in have]
         was = self.sims[0]
@@ -128,6 +133,12 @@ class Couch:
             now = self.own[p] if self.own[p] in ids else 0
             if now != self.sims[p]: self.sims[p], self.menu[p], self.aim[p], self.hover[p] = now, None, None, ''
         if self.sims[0] != was and self.sims[0] and c: c.set_active_sim_by_id(self.sims[0])
+        if self.arrived and self.sims[0] and c and services.current_zone().is_zone_running:
+            if c.active_sim is None or c.active_sim.sim_id != self.sims[0]: c.set_active_sim_by_id(self.sims[0])
+            if self.n - self.arrived[0] > 20:
+                from clock import GameSpeedChangeSource as W
+                services.game_clock_service().set_clock_speed(self.arrived[1], source=W.GAMEPLAY)
+                self.arrived = None
 
     # --- the shared page
     def where(self):
@@ -341,7 +352,7 @@ class Couch:
             self.asks[p] = None
         elif k == 'pick' and self.menu[p]:
             m, i = self.menu[p], w[0]
-            if i[0] == 'k': self.menu[p] = None; return self.lend(p)
+            if i[0] == 'k': self.menu[p] = None; return self.lend(p, i == 'kF2')
             if i[0] == 'n':
                 self.menu[p] = None
                 if sim is None:
@@ -388,7 +399,7 @@ class Couch:
             now = order.index(g.clock_speed) if g.clock_speed in order else 1
             to = 1 if w[0] == 'pause' and now == 0 else 0 if w[0] == 'pause' else (now % 3) + 1 if w[0] == 'round' else max(0, min(3, now + int(w[0])))
             g.set_clock_speed(order[to], source=W.GAMEPLAY)
-    def lend(self, p):
+    def lend(self, p, build=False):
         """the game's own screen opens for one player: it shows their Sim, and the clock waits for the other player"""
         from clock import ClockSpeedMode as S, GameSpeedChangeSource as W
         g, c, sim = services.game_clock_service(), services.client_manager().get_first_client(), self.sim(p)
@@ -397,7 +408,18 @@ class Couch:
         if sim is None: return
         c.set_active_sim_by_id(sim.sim_id)
         import camera
+        # building begins at the house, also when the Sim stands in the street
+        self.look = self.n if build and not services.current_zone().lot.is_position_on_lot(sim.position) else None
         camera.focus_on_sim(sim, follow=False)
+    def house_view(self):
+        """opening the tools stops a moving camera, so it is sent when they are there"""
+        if self.look is None: return
+        if self.lent is None or self.n - self.look > 300: self.look = None; return
+        from clock import GameSpeedChangeSource as W
+        if not any('Build Buy' in str(r) for r in services.game_clock_service().speed_controllers[W.UI_MODAL]): return
+        import camera
+        self.look = None
+        camera.focus_on_lot(lerp_time=0.5)
     def unlend(self):
         from clock import GameSpeedChangeSource as W
         if self.lent is None: return
@@ -559,9 +581,10 @@ class Couch:
         out = ['S\t%s\t%s\t' % (i.first_name, 'is at school' if busy and (i.is_child or i.is_teen) else 'is at work' if busy else 'is out')]
         return '\n'.join(out + ['Q\tLater: %s' % n[0] for n in self.later.get(self.own[p], [])])
     def modal(self):
-        """a window of the game that wants an answer is open (its menu, its options...)"""
+        """a window of the game that wants an answer is open (its menu, its options...): 1; 2 if we show its question ourselves"""
         from clock import GameSpeedChangeSource as W
-        return any(True for _ in services.game_clock_service().speed_controllers[W.UI_MODAL])
+        if not any('Build Buy' not in str(r) for r in services.game_clock_service().speed_controllers[W.UI_MODAL]): return 0
+        return 2 if any(self.asks) else 1
     def status(self, p):
         sim = self.sim(p)
         g, t = services.game_clock_service(), services.time_service().sim_now
@@ -626,6 +649,7 @@ class Couch:
                 if l: self.order(p, l.split('\t'))
         if self.n % 8 == 0: self.dialogs()
         if self.n % 40 == 9: self.back()
+        if self.n % 8 == 2: self.house_view()
         if self.n % 8 == 4: self.state = [self.status(0), self.status(1)]
         for p in (0, 1):
             t = [self.state[p], 'H\t' + self.hover[p]]
