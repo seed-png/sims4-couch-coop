@@ -68,6 +68,7 @@ class Couch:
         self.sims = [0, 0]            # who each player has now
         self.house, self.kept = 0, [0, 0]
         self.said = False
+        self.goal = [None, None]
         self.zone = 0
         self.later = {}               # what Sims who are away shall do once back
         self.own = [0, 0]             # who they chose
@@ -344,6 +345,7 @@ class Couch:
             if i == 'leave': self.menu[p] = None; return
             if i == 'stop': self.menu[p] = None; return self.order(p, ['stop'])
             if i == 'phone': return self.open(p, None, None, True)
+            if i in ('aims', 'skills'): return getattr(self, i)(p)
             if i[0] == 'f':
                 name = next((r[0] for r in m['rows'] if r[1] == i), '')
                 m['path'].append((int(i[1:]), name)); self.page(p)
@@ -400,9 +402,59 @@ class Couch:
     def wheel(self, p):
         """everything the game has screens for; the letters are the game's own keys"""
         i = self.info(p)
-        rows = [['Inventory', 'kI'], ['Skills', 'kL'], ['Career', 'kJ'], ['Relationships', 'kR'], ['Aspiration', 'kG'], ['About ' + i.first_name if i else 'About', 'kY'],
+        rows = [['Inventory', 'kI'], ['Skills', 'skills'], ['Career', 'kJ'], ['Relationships', 'kR'], ['Aspiration', 'aims'], ['About ' + i.first_name if i else 'About', 'kY'],
                 ['Phone', 'phone'], ['Map', 'kM'], ['Build and buy', 'kF2'], ['Game menu', 'kESC']] + ([['Leave the game', 'leave']] if p == 1 else [])
         self.round(p, i.first_name if i else '', rows)
+    def goals(self, i):
+        """the step of the aspiration a Sim is at: [done, count, target, text] of every goal"""
+        t = i.aspiration_tracker
+        m = getattr(t, '_active_aspiration', None) if t is not None else None
+        out = []
+        for o in t.get_objectives(m) if m is not None else ():
+            n = o.goal_value()
+            out.append([bool(t.objective_completed(o)), t.get_objective_count(o) or 0, n, self.words.say(o.display_text(i, n)), o.is_goal_value_money, o.guid64])
+        return m, out
+    def aims(self, p):
+        """the goals of the Sim's aspiration, in the player's own half"""
+        i = self.info(p)
+        m, goals = self.goals(i) if i else (None, [])
+        if m is None: self.menu[p] = None; return self.tell(p, '%s has no aspiration yet' % (i.first_name if i else 'Nobody'))
+        a = i.primary_aspiration
+        steps = [k for k, v in a.aspirations.items() if v is m] if a is not None and hasattr(a.aspirations, 'items') else []
+        name = self.words.say(m.display_name)
+        text = ['M\t' + (self.words.say(a.display_text) if a is not None else name), 'U\t%s\tRewards (%s points)' % ('Step %d of %d: %s' % (int(steps[0]), len(a.aspirations), name) if steps else name, format(int(i.get_satisfaction_points()), ','))]
+        for done, c, n, t, money, _ in goals:
+            s = '\u00a7' if money else ''
+            text += ['I\tkG\t%s\t\t0' % t, 'O\t%d\t%s\t%s' % (100 if done else 100 * c / n if n else 0, '' if n <= 1 else '%s%s / %s%s' % (s, format(int(n if done else max(c, 0)), ','), s, format(int(n), ',')), '\ue73e' if done else '')]
+        self.card(p, 'aims', text)
+    def skills(self, p):
+        """the level of every skill the Sim has practised, and how far the next one is"""
+        i = self.info(p)
+        got = []
+        for s in i.all_skills() if i else ():
+            n, v = int(s.get_user_value()), s.get_value()
+            if s.hidden or s.is_initial_value and n < 2: continue
+            top = n >= s.max_level
+            a, b = (0, 1) if top else (s.get_skill_value_for_level(n), s.get_skill_value_for_level(n + 1))
+            got.append((-n, self.words.say(s.stat_name), 100 if top else max(0, min(99, 100 * (v - a) / (b - a))) if b > a else 0, top))
+        if not got: self.menu[p] = None; return self.tell(p, '%s has no skills yet' % (i.first_name if i else 'Nobody'))
+        text = ['M\t%s’s skills' % i.first_name, 'U\tProgress to the next level\tAll about skills']
+        for n, name, part, top in sorted(got): text += ['I\tkL\t%s\t\t0' % name, 'O\t%d\t%s\t%d' % (part, 'Highest' if top else '%d %%' % part, -n)]
+        self.card(p, 'skills', text)
+    def card(self, p, kind, text):
+        """rows with a ring; every one leads to the game's own page about it"""
+        rows = [[l.split('\t')[2], l.split('\t')[1], 0, '', 0] for l in text if l[0] == 'I']
+        self.menu[p] = {'title': '', 'path': [], 'rows': rows, 'items': [], 'sim': self.sim(p), 'n': self.n, 'card': kind, 'text': text}
+    def reached(self):
+        """a goal of a player's Sim was reached: a short notice in that half"""
+        for p in (0, 1):
+            i = self.info(p) if self.own[p] else None
+            if i is None: continue
+            m, goals = self.goals(i)
+            now = (i.sim_id, m, {g[5] for g in goals if g[0]})
+            was, self.goal[p] = self.goal[p], now
+            new = [g[3] for g in goals if g[0] and g[5] not in was[2]] if was and was[:2] == now[:2] else []
+            if new: self.tell(p, 'Goal reached: ' + new[0])
     def round(self, p, title, rows):
         self.menu[p] = {'title': title, 'path': [], 'rows': [[r[0], r[1], 0, '', 0] for r in rows], 'items': [], 'sim': self.sim(p), 'n': self.n,
                         'text': ['M\t' + title, 'W'] + ['I\t%s\t%s\t\t0' % (r[1], r[0]) for r in rows]}
@@ -501,10 +553,14 @@ class Couch:
         busy = self.at_work(i)
         out = ['S\t%s\t%s\t' % (i.first_name, 'is at school' if busy and (i.is_child or i.is_teen) else 'is at work' if busy else 'is out')]
         return '\n'.join(out + ['Q\tLater: %s' % n[0] for n in self.later.get(self.own[p], [])])
+    def modal(self):
+        """a window of the game that wants an answer is open (its menu, its options...)"""
+        from clock import GameSpeedChangeSource as W
+        return any(True for _ in services.game_clock_service().speed_controllers[W.UI_MODAL])
     def status(self, p):
         sim = self.sim(p)
         g, t = services.game_clock_service(), services.time_service().sim_now
-        zone = 'Z\t%d\t%d\n' % (services.current_zone_id() & 0x7fffffff, len(services.active_household().name))
+        zone = 'Z\t%d\t%d\t%d\n' % (services.current_zone_id() & 0x7fffffff, len(services.active_household().name), self.modal())
         clock_ = zone + 'C\t%d\t%d\t%d\t%d\t%d' % (t.hour(), t.minute(), int(t.day()), int(g.clock_speed), services.active_household().funds.money)
         if sim is None: return self.away(p) + '\n' + clock_
         v = {}
@@ -557,6 +613,9 @@ class Couch:
             self.old()
         self.choose()
         self.where()
+        if self.n % 60 == 7: self.reached()
+        for p in (0, 1):
+            if self.n % 30 == 3 and self.menu[p] and self.menu[p].get('card'): getattr(self, self.menu[p]['card'])(p)
         for p in (0, 1):
             for l in self.asked(p):
                 if l: self.order(p, l.split('\t'))

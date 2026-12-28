@@ -61,14 +61,29 @@ pub fn press(k: &str, after: u64) {
         for d in [true, false] { key(v, d); std::thread::sleep(std::time::Duration::from_millis(60)); }
     });
 }
+/// How large the player made the game's own menus (Game Options, Accessibility, UI Scale): 1 = usual. The number in the
+/// file is the other way round, 50 = twice as large. The folder has another name in some languages, so the newest counts.
+fn size() -> f32 {
+    use windows::Win32::UI::Shell::*;
+    let find = || unsafe {
+        let docs = SHGetKnownFolderPath(&FOLDERID_Documents, KF_FLAG_DEFAULT, None).ok()?;
+        let path = docs.to_string().ok();
+        windows::Win32::System::Com::CoTaskMemFree(Some(docs.0 as *const _));
+        let all = std::fs::read_dir(std::path::Path::new(&path?).join("Electronic Arts")).ok()?;
+        let file = all.flatten().map(|d| d.path().join("Options.ini")).filter(|f| f.is_file()).max_by_key(|f| f.metadata().and_then(|m| m.modified()).ok())?;
+        let text = std::fs::read_to_string(file).ok()?;
+        text.lines().find_map(|l| l.strip_prefix("uiscale")?.trim_start_matches([' ', '=']).trim().parse::<f32>().ok())
+    };
+    find().filter(|v| *v > 10.0).map_or(1.0, |v| 100.0 / v)
+}
 /// The travel map has no key to close it, only the cross behind "Traveling with: (family)" at the top. The words are
 /// about as wide as they have letters, so the clicks go along that spot; beside the cross there is nothing to press.
 pub fn shut_map(letters: i32) {
     std::thread::spawn(move || unsafe {
-        let x = GetSystemMetrics(SM_CXSCREEN) / 2 + 117 + (letters - 3) * 6;
+        let k = size();
         for i in [0, -8, 8, -16, 16, 24] {
             if !front() { return }
-            let _ = SetCursorPos(x + i, 22);
+            let _ = SetCursorPos(GetSystemMetrics(SM_CXSCREEN) / 2 + ((117 + (letters - 3) * 6 + i) as f32 * k) as i32, (22.0 * k) as i32);
             mouse(MOUSEEVENTF_MOVE, 0, 0, 0);
             std::thread::sleep(std::time::Duration::from_millis(50));
             mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0);

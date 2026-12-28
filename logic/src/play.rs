@@ -31,9 +31,11 @@ pub struct Talk { seen: u32, model: ui::Model, title: String, at: usize, orders:
     aimed: Option<[f32; 2]>,
     /// menus used before and what was chosen in them
     chose: Vec<(String, String)>,
+    /// a menu was asked for and is on its way: the stick already belongs to it
+    coming: Option<Instant>,
     /// since when this player is in
     since: Option<Instant> }
-const QUIET: Talk = Talk { seen: 0, model: ui::Model { name: String::new(), mood: String::new(), needs: [-1; 6], doing: vec![], clock: [0; 5], hover: String::new(), note: String::new(), menu: None, at: 0, aim: None, jump: (0, [0.0; 2]), game: None, zone: 0, family: 0, keys: 0, two: false, both: false, help: false, call: 0, ps: false }, title: String::new(), at: 0, orders: vec![], hover: None, held: None, shown: None, size: (0, 0), jumped: 0, to: None, down: [None; 2], buzz: (0.0, 0.0), aimed: None, chose: vec![], since: None };
+const QUIET: Talk = Talk { seen: 0, model: ui::Model { name: String::new(), mood: String::new(), needs: [-1; 6], doing: vec![], clock: [0; 5], hover: String::new(), note: String::new(), menu: None, at: 0, aim: None, jump: (0, [0.0; 2]), game: None, zone: 0, family: 0, modal: false, keys: 0, two: false, both: false, help: false, call: 0, ps: false }, title: String::new(), at: 0, orders: vec![], hover: None, held: None, shown: None, size: (0, 0), jumped: 0, to: None, down: [None; 2], buzz: (0.0, 0.0), aimed: None, chose: vec![], coming: None, since: None };
 static TALK: Mutex<[Talk; 2]> = Mutex::new([QUIET; 2]);
 /// Player 2 chose to stop.
 static LEAVE: AtomicBool = AtomicBool::new(false);
@@ -129,6 +131,14 @@ pub fn every() {
         CLOSE.lock().unwrap().0 = "M".into();
         talk[i].orders.push("game".into());
     }
+    let modal = inside && link::fresh() && talk[0].model.modal;
+    let menu = inside && CLOSE.lock().unwrap().0 == "ESC";
+    static MODAL: AtomicBool = AtomicBool::new(false);
+    let was = MODAL.swap(modal, Relaxed);
+    // who wants out, when the next Esc is due, how many there were
+    static SHUT: Mutex<Option<(usize, Instant, u8)>> = Mutex::new(None);
+    let mut shut = SHUT.lock().unwrap();
+    if !inside { *shut = None; }
     let map = inside && CLOSE.lock().unwrap().0 == "M";
     let back = MAP.swap(map && flat, Relaxed) && map && !flat;
     if back || inside && !flat && talk[0].model.zone != 0 && talk[0].model.zone != CLOSE.lock().unwrap().1 {
@@ -136,8 +146,18 @@ pub fn every() {
         CLOSE.lock().unwrap().0.clear();
         leave();
         talk[0].orders.push("done".into());
+    } else if inside && !modal && (menu && was || shut.is_some()) {
+        // the last window closed
+        let i = shut.map_or(owner.min(1), |s| s.0);
+        if menu { CLOSE.lock().unwrap().0.clear(); }
+        leave();
+        talk[i].orders.push("done".into());
+    } else if let (Some(s), true) = (*shut, modal) {
+        if now >= s.1 { if s.2 < 5 { crate::mouse::press("ESC", 0); *shut = Some((s.0, now + std::time::Duration::from_millis(700), s.2 + 1)); } else { *shut = None; } }
     } else if let Some(i) = (0..2).find(|i| may(*i) && (a.p[*i].pressed(XINPUT_GAMEPAD_BACK) || inside && small && a.p[*i].pressed(XINPUT_GAMEPAD_B))) {
         if map && flat { crate::mouse::shut_map(talk[0].model.family); }
+        // one of the game's windows is open: B closes that one (the game gets it as Esc), View closes all of them
+        else if modal { if a.p[i].pressed(XINPUT_GAMEPAD_BACK) { *shut = Some((i, now, 0)); } }
         else if inside { if map { CLOSE.lock().unwrap().0.clear(); } leave(); talk[i].orders.push("done".into()); } else if a.p[i].known { enter(i, "", talk[i].model.zone); talk[i].orders.push("game".into()); }
     }
     for (i, t) in talk.iter_mut().enumerate() { if !t.orders.is_empty() && link::ask(i, &t.orders.join("\n")) { t.orders.clear(); } }
@@ -343,8 +363,8 @@ fn say(i: usize, p: &Player, t: &mut Talk, two: bool, now: Instant) -> bool {
                     else if (now - s).as_secs_f32() > 0.4 { go(say(long)); t.down[k] = None; t.buzz.0 = 0.6; }
                 }
             }
-            if p.pressed(XINPUT_GAMEPAD_X) { go("quick".into()); }
-            if p.pressed(XINPUT_GAMEPAD_Y) { go("wheel".into()); }
+            if p.pressed(XINPUT_GAMEPAD_X) { go("quick".into()); t.coming = Some(now); }
+            if p.pressed(XINPUT_GAMEPAD_Y) { go("wheel".into()); t.coming = Some(now); }
             if p.pressed(XINPUT_GAMEPAD_LEFT_SHOULDER) { go("next\t-1".into()); }
             if p.pressed(XINPUT_GAMEPAD_RIGHT_SHOULDER) { go("next\t1".into()); }
             if p.pressed(XINPUT_GAMEPAD_LEFT_THUMB) { go("speed\tround".into()); }
@@ -369,7 +389,8 @@ fn say(i: usize, p: &Player, t: &mut Talk, two: bool, now: Instant) -> bool {
         } else if t.buzz.0 > 0.0 { t.buzz.0 = if t.buzz.0 > 0.1 { t.buzz.0 - 0.06 } else { 0.0 }; }
     }
     if !t.orders.is_empty() && link::ask(i, &t.orders.join("\n")) { t.orders.clear(); }
-    open
+    if open { t.coming = None; }
+    open || t.coming.is_some_and(|c| (now - c).as_secs_f32() < 0.8)
 }
 /// Draws what belongs over the finished picture.
 pub unsafe fn paint(chain: &windows::Win32::Graphics::Dxgi::IDXGISwapChain, cams: &[Option<[[f32; 4]; 4]>; 2]) {

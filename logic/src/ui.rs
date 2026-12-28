@@ -7,13 +7,18 @@ use windows::Win32::System::Com::*;
 use windows_numerics::Vector2;
 
 #[derive(Clone, PartialEq, Default)]
-pub struct Row { pub id: String, pub label: String, pub off: String, pub inside: u32 }
+pub struct Row { pub id: String, pub label: String, pub off: String, pub inside: u32, pub ring: Option<Ring> }
+/// How far something is, in percent; the amount in words; what stands inside the ring
 #[derive(Clone, PartialEq, Default)]
-pub struct Menu { pub title: String, pub text: String, pub rows: Vec<Row>, pub wheel: bool }
+pub struct Ring { pub part: i32, pub count: String, pub mid: String }
+#[derive(Clone, PartialEq, Default)]
+pub struct Menu { pub title: String, pub text: String, pub rows: Vec<Row>, pub wheel: bool, pub sub: [String; 2] }
 #[derive(Clone, PartialEq, Default)]
 pub struct Model { pub name: String, pub mood: String, pub needs: [i32; 6], pub doing: Vec<String>, pub clock: [i32; 5], pub hover: String, pub note: String, pub menu: Option<Menu>, pub at: usize, pub aim: Option<[f32; 3]>, pub jump: (i32, [f32; 2]), pub game: Option<usize>, pub zone: i32,
     /// letters in the family's name
     pub family: i32,
+    /// a window of the game waits for an answer
+    pub modal: bool,
     /// what the buttons do in the game's own screen; nothing else is drawn then
     pub keys: u8,
     /// the screen is split: what both share stands once, in the middle
@@ -40,12 +45,14 @@ impl Model {
                 "A" => { let f = |i: usize| g(i).parse().unwrap_or(0.0); m.aim = Some([f(1), f(2), f(3)]); }
                 "J" => { let f = |i: usize| g(i).parse().unwrap_or(0.0); m.jump = (g(1).parse().unwrap_or(0), [f(2), f(3)]); }
                 "G" => m.game = Some(g(1).parse().unwrap_or(2)),
-                "Z" => (m.zone, m.family) = (g(1).parse().unwrap_or(0), g(2).parse().unwrap_or(0)),
+                "Z" => (m.zone, m.family, m.modal) = (g(1).parse().unwrap_or(0), g(2).parse().unwrap_or(0), g(3) == "1"),
+                "U" => if let Some(x) = &mut m.menu { x.sub = [g(1), g(2)]; },
+                "O" => if let Some(r) = m.menu.as_mut().and_then(|x| x.rows.last_mut()) { r.ring = Some(Ring { part: g(1).parse().unwrap_or(0), count: g(2), mid: g(3) }); },
                 "W" => if let Some(x) = &mut m.menu { x.wheel = true; },
                 "N" => m.note = g(1),
                 "M" => m.menu = Some(Menu { title: g(1), ..Default::default() }),
                 "T" => if let Some(x) = &mut m.menu { x.text = g(1); },
-                "I" => if let Some(x) = &mut m.menu { x.rows.push(Row { id: g(1), label: g(2), off: g(3), inside: g(4).parse().unwrap_or(0) }); },
+                "I" => if let Some(x) = &mut m.menu { x.rows.push(Row { id: g(1), label: g(2), off: g(3), inside: g(4).parse().unwrap_or(0), ring: None }); },
                 _ => {}
             }
         }
@@ -189,11 +196,11 @@ unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
     let own = c(COLOR[who], 1.0);
     if m.keys > 0 {
         // the game's own screen: only whose it is and the way back
-        let v: &[(&str, &str)] = match m.keys { 1 | 4 => &[("A", "Choose"), ("B", "Back to split screen")], 3 => &[("A", "Choose, place"), ("B", "Let go"), ("LB RB", "Turn"), ("LT RT", "Zoom"), ("View", "Back to split screen")], _ => &[("A", "Choose"), ("B", "Close"), ("LT RT", "Zoom"), ("View", "Back to split screen")] };
+        let v: &[(&str, &str)] = match m.keys { 1 | 4 if m.modal => &[("A", "Choose"), ("B", "Back"), ("View", "Back to split screen")], 1 | 4 => &[("A", "Choose"), ("B", "Back to split screen")], 3 => &[("A", "Choose, place"), ("B", "Let go"), ("LB RB", "Turn"), ("LT RT", "Zoom"), ("View", "Back to split screen")], _ => &[("A", "Choose"), ("B", "Close"), ("LT RT", "Zoom"), ("View", "Back to split screen")] };
         let name = format!("Player {}", who + 1);
         let l = 100.0 + p.hints(v, 0.0, 0.0, false)?;
-        // building has its tools at the top, living its clock at the bottom
-        let (bx, y) = ((w - l) / 2.0, if m.keys > 2 { h - 58.0 } else { 16.0 });
+        // building has its tools at the top; living has its clock at the bottom and talks in the middle of the top
+        let (bx, y) = (if m.keys > 2 { (w - l) / 2.0 } else { w * 0.27 - l / 2.0 }, if m.keys > 2 { h - 58.0 } else { 16.0 });
         p.block(bx - 24.0, y, l + 46.0, 38.0, 19.0, c(0x10161c, 0.90))?;
         p.block(bx - 10.0, y + 11.0, 4.0, 16.0, 2.0, own)?;
         p.text(&name, bx + 2.0, y + 7.0, 100.0, 16.0, true, WHITE)?;
@@ -278,23 +285,38 @@ unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
     if let Some(u) = m.menu.as_ref().filter(|u| u.wheel) { wheel(p, own, u, m, w, h)?; }
     if let Some(u) = m.menu.as_ref().filter(|u| !u.wheel) {
         const SHOW: usize = 9;
-        let (mw, rh) = (430.0, 44.0);
+        let card = !u.sub[0].is_empty();
+        let (mw, rh) = (430.0, if card { 56.0 } else { 44.0 });
         let tl = p.layout(&u.text, 16.0, false, mw - 44.0, 12.0)?;
         let mut tm = DWRITE_TEXT_METRICS::default();
         tl.GetMetrics(&mut tm)?;
-        let th = if u.text.is_empty() { 0.0 } else { tm.height / p.k + 16.0 };
+        let th = if card { 24.0 } else if u.text.is_empty() { 0.0 } else { tm.height / p.k + 16.0 };
         let n = u.rows.len().min(SHOW);
         let from = m.at.saturating_sub(SHOW / 2).min(u.rows.len().saturating_sub(SHOW));
         let mh = 62.0 + th + n as f32 * rh + 46.0;
         let (x, y) = if u.text.is_empty() { (w - 22.0 - mw, (h - mh) / 2.0) } else { ((w - mw) / 2.0, (h - mh) / 2.0) };
         p.block(x, y, mw, mh, 18.0, c(0x10161c, 0.90))?;
         p.text(&u.title, x + 22.0, y + 15.0, mw - 44.0, 21.0, true, WHITE)?;
-        if th > 0.0 { p.d.DrawTextLayout(Vector2 { X: (x + 22.0) * p.k, Y: (y + 54.0) * p.k }, &tl, &p.brush(c(0xd5dde1, 1.0))?, D2D1_DRAW_TEXT_OPTIONS_CLIP); }
+        if card { p.text(&u.sub[0], x + 22.0, y + 45.0, mw - 44.0, 15.0, false, SOFT)?; }
+        else if th > 0.0 { p.d.DrawTextLayout(Vector2 { X: (x + 22.0) * p.k, Y: (y + 54.0) * p.k }, &tl, &p.brush(c(0xd5dde1, 1.0))?, D2D1_DRAW_TEXT_OPTIONS_CLIP); }
         for (i, r) in u.rows.iter().enumerate().skip(from).take(n) {
             let yy = y + 56.0 + th + (i - from) as f32 * rh;
             let on = i == m.at;
             if on { p.block(x + 10.0, yy, mw - 20.0, rh - 4.0, 10.0, own)?; }
             let col = if !r.off.is_empty() { if on { c(0x10161c, 0.7) } else { c(0x7d8a92, 1.0) } } else if on { c(0x0c1216, 1.0) } else { WHITE };
+            if let Some(g) = &r.ring {
+                // the ring keeps its dark middle, also on the chosen row
+                p.ring(x + 20.0, yy + 6.0, 40.0, g.part as f32 / 100.0, 0x63d471)?;
+                if g.mid.starts_with('\u{e73e}') { p.sign(&g.mid, x + 40.0, yy + 26.0, 17.0, c(0x63d471, 1.0))?; }
+                else if !g.mid.is_empty() { let l = p.width(&p.layout(&g.mid, 17.0, true, 40.0, 1.0)?)?; p.text(&g.mid, x + 40.0 - l / 2.0, yy + 14.0, l + 4.0, 17.0, true, WHITE)?; }
+                let cw = if g.count.is_empty() { 0.0 } else { p.width(&p.layout(&g.count, 16.0, true, 160.0, 1.0)?)? };
+                if cw > 0.0 { p.text(&g.count, x + mw - 26.0 - cw, yy + 15.0, cw + 6.0, 16.0, true, col)?; }
+                let t = p.layout(&r.label, 16.0, false, mw - 74.0 - 26.0 - cw - 14.0, 2.0)?;
+                let mut z = DWRITE_TEXT_METRICS::default();
+                t.GetMetrics(&mut z)?;
+                p.d.DrawTextLayout(Vector2 { X: (x + 74.0) * p.k, Y: (yy + 26.0) * p.k - z.height / 2.0 }, &t, &p.brush(col)?, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                continue
+            }
             p.text(&r.label, x + 24.0, yy + 8.0, mw - 84.0, 17.0, on, col)?;
             if r.inside > 0 { p.text("\u{203a}", x + mw - 36.0, yy + 2.0, 20.0, 24.0, true, col)?; }
         }
@@ -307,8 +329,11 @@ unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
         let why = u.rows.get(m.at).map_or("", |r| r.off.as_str());
         if why.is_empty() {
             p.button("A", x + 22.0, yy, 0x7bd88f)?;
-            p.text("Choose", x + 50.0, yy, 80.0, 15.0, false, SOFT)?;
-            if u.text.is_empty() { p.button("B", x + 124.0, yy, 0xf0776c)?; p.text("Back", x + 152.0, yy, 80.0, 15.0, false, SOFT)?; }
+            let word = if card { u.sub[1].as_str() } else { "Choose" };
+            let l = p.width(&p.layout(word, 15.0, false, 260.0, 1.0)?)?;
+            p.text(word, x + 50.0, yy, l + 6.0, 15.0, false, SOFT)?;
+            let bx = if card { x + 50.0 + l + 24.0 } else { x + 124.0 };
+            if u.text.is_empty() { p.button("B", bx, yy, 0xf0776c)?; p.text(if card { "Close" } else { "Back" }, bx + 28.0, yy, 80.0, 15.0, false, SOFT)?; }
         } else { p.text(why, x + 22.0, yy, mw - 44.0, 14.5, false, c(0xf2c14e, 1.0))?; }
     }
     Ok(())
@@ -317,7 +342,7 @@ unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
 fn icon(id: &str) -> &'static str {
     match id {
         "nHunger" => NEEDS[0], "nEnergy" => NEEDS[1], "nBladder" => NEEDS[2], "nHygiene" => NEEDS[3], "nFun" => NEEDS[4], "nSocial" => NEEDS[5],
-        "kI" => "\u{1F392}", "kL" => "\u{1F4C8}", "kJ" => "\u{1F4BC}", "kR" => "\u{1F465}", "kG" => "\u{2B50}", "kY" => "\u{1F464}", "phone" => "\u{E8EA}",
+        "kI" => "\u{1F392}", "kL" | "skills" => "\u{1F4C8}", "kJ" => "\u{1F4BC}", "kR" => "\u{1F465}", "kG" | "aims" => "\u{2B50}", "kY" => "\u{1F464}", "phone" => "\u{E8EA}",
         "kM" => "\u{1F5FA}", "kF2" => "\u{1F528}", "kESC" => "\u{E713}", "leave" => "\u{1F6AA}", _ => "\u{1F6D1}",
     }
 }
