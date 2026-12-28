@@ -1,5 +1,7 @@
 # The Sims 4 Couch Co-op
 
+![The Sims 4 Couch Co-op: split screen with two controllers on one PC](docs/cover.jpg)
+
 Split-screen for two players on one PC, in one running game, each with their own controller and their own Sim.
 
 **Status: early test version.** It was tested on one PC (Ryzen 7 7800X3D, Radeon RX 7900 GRE, 32 GB RAM) with the Steam version of The Sims 4, 1.130.87.1020, at 2560x1440 and with **simulated** Xbox and PlayStation 4 controllers. Nobody has reported on real controllers yet, so please tell us how it goes.
