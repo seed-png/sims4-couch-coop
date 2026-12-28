@@ -6,12 +6,75 @@ use std::sync::Mutex;
 use windows::Win32::UI::{Input::{KeyboardAndMouse::*, XboxController::*}, WindowsAndMessaging::*};
 struct Held { left: bool, right: bool, keys: [bool; 7], rest: [f32; 2], wheel: f32, was: bool, wait: bool }
 static HELD: Mutex<Held> = Mutex::new(Held { left: false, right: false, keys: [false; 7], rest: [0.0; 2], wheel: 0.0, was: false, wait: false });
+/// Marks what we send ourselves.
+const OURS: usize = 0x434f5543;
+/// Steam turns the buttons of PlayStation controllers into keys (Options and circle are Esc, L1 is 4...), which would come
+/// on top of what we do with them. While such a controller is there and the game is in front, made-up input that is not
+/// ours stays out; a real keyboard and mouse always work.
+pub mod steam {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
+    use windows::Win32::{Foundation::*, System::Threading::GetCurrentThreadId};
+    static THREAD: AtomicU32 = AtomicU32::new(0);
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    static STOP: AtomicBool = AtomicBool::new(false);
+    static KEPT: AtomicU32 = AtomicU32::new(0);
+    unsafe extern "system" fn keys(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if n == 0 {
+            let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
+            if k.flags.contains(LLKHF_INJECTED) && !k.flags.contains(LLKHF_UP) && k.dwExtraInfo != OURS && front() { KEPT.fetch_add(1, Relaxed); return LRESULT(1) }
+        }
+        CallNextHookEx(None, n, w, l)
+    }
+    unsafe extern "system" fn moves(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if n == 0 {
+            let m = &*(l.0 as *const MSLLHOOKSTRUCT);
+            let up = matches!(w.0 as u32, WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP);
+            if m.flags & LLMHF_INJECTED != 0 && !up && m.dwExtraInfo != OURS && front() { KEPT.fetch_add(1, Relaxed); return LRESULT(1) }
+        }
+        CallNextHookEx(None, n, w, l)
+    }
+    /// once a picture
+    pub fn watch() {
+        let (on, t) = (crate::ps::any(), THREAD.load(SeqCst));
+        if STOP.load(SeqCst) || on == (t != 0) || BUSY.swap(true, SeqCst) { return }
+        if !on { end(); BUSY.store(false, SeqCst); return }
+        std::thread::spawn(|| unsafe {
+            let a = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keys), None, 0);
+            let b = SetWindowsHookExW(WH_MOUSE_LL, Some(moves), None, 0);
+            crate::log(&format!("PlayStation controller: keys made up by Steam stay out, {} {}", a.is_ok(), b.is_ok()));
+            let mut m = MSG::default();
+            let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE);
+            THREAD.store(GetCurrentThreadId(), SeqCst);
+            BUSY.store(false, SeqCst);
+            while GetMessageW(&mut m, None, 0, 0).0 > 0 {}
+            for h in [a, b].into_iter().flatten() { let _ = UnhookWindowsHookEx(h); }
+            crate::log(&format!("PlayStation controller gone, {} kept out", KEPT.swap(0, Relaxed)));
+            THREAD.store(0, SeqCst);
+        });
+    }
+    /// takes the hooks away and waits for it: this code may be unloaded next
+    pub fn stop() {
+        STOP.store(true, SeqCst);
+        let t = std::time::Instant::now();
+        while BUSY.load(SeqCst) && t.elapsed().as_secs() < 2 { std::thread::sleep(std::time::Duration::from_millis(5)); }
+        end();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    fn end() {
+        let t = std::time::Instant::now();
+        while THREAD.load(SeqCst) != 0 && t.elapsed().as_secs() < 2 {
+            unsafe { let _ = PostThreadMessageW(THREAD.load(SeqCst), WM_QUIT, WPARAM(0), LPARAM(0)); }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
 unsafe fn mouse(f: MOUSE_EVENT_FLAGS, x: i32, y: i32, data: i32) {
-    SendInput(&[INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: x, dy: y, mouseData: data as u32, dwFlags: f, ..Default::default() } } }], size_of::<INPUT>() as i32);
+    SendInput(&[INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: x, dy: y, mouseData: data as u32, dwFlags: f, dwExtraInfo: OURS, ..Default::default() } } }], size_of::<INPUT>() as i32);
 }
 unsafe fn key(v: VIRTUAL_KEY, down: bool) {
     let f = if down { KEYBD_EVENT_FLAGS(0) } else { KEYEVENTF_KEYUP };
-    SendInput(&[INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: v, wScan: MapVirtualKeyW(v.0 as u32, MAPVK_VK_TO_VSC) as u16, dwFlags: f, ..Default::default() } } }], size_of::<INPUT>() as i32);
+    SendInput(&[INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: v, wScan: MapVirtualKeyW(v.0 as u32, MAPVK_VK_TO_VSC) as u16, dwFlags: f, dwExtraInfo: OURS, ..Default::default() } } }], size_of::<INPUT>() as i32);
 }
 /// Where the picture of the game (the window in front) lies on the desktop: left, top, width, height.
 fn area() -> [i32; 4] {

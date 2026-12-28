@@ -14,7 +14,7 @@ pub struct Ring { pub part: i32, pub count: String, pub mid: String }
 #[derive(Clone, PartialEq, Default)]
 pub struct Menu { pub title: String, pub text: String, pub rows: Vec<Row>, pub wheel: bool, pub sub: [String; 2] }
 #[derive(Clone, PartialEq, Default)]
-pub struct Model { pub name: String, pub mood: String, pub needs: [i32; 6], pub doing: Vec<String>, pub clock: [i32; 5], pub hover: String, pub note: String, pub menu: Option<Menu>, pub at: usize, pub aim: Option<[f32; 3]>, pub jump: (i32, [f32; 2]), pub game: Option<usize>, pub zone: i32,
+pub struct Model { pub name: String, pub mood: String, pub needs: [i32; 6], pub doing: Vec<(String, String)>, pub clock: [i32; 5], pub hover: String, pub note: String, pub menu: Option<Menu>, pub at: usize, pub aim: Option<[f32; 3]>, pub jump: (i32, [f32; 2]), pub game: Option<usize>, pub zone: i32,
     /// letters in the family's name
     pub family: i32,
     /// a window of the game waits for an answer
@@ -40,7 +40,7 @@ impl Model {
             match w[0] {
                 "S" => { m.name = g(1); m.mood = g(2); for (o, v) in m.needs.iter_mut().zip(g(3).split(',')) { *o = v.parse().unwrap_or(-1); } }
                 "C" => for (o, v) in m.clock.iter_mut().zip(&w[1..]) { *o = v.parse().unwrap_or(0); },
-                "Q" => m.doing.push(g(1)),
+                "Q" => m.doing.push((g(1), g(2))),
                 "H" => m.hover = g(1),
                 "A" => { let f = |i: usize| g(i).parse().unwrap_or(0.0); m.aim = Some([f(1), f(2), f(3)]); }
                 "J" => { let f = |i: usize| g(i).parse().unwrap_or(0.0); m.jump = (g(1).parse().unwrap_or(0), [f(2), f(3)]); }
@@ -225,19 +225,20 @@ unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
     p.block(x + 13.0, y + 9.0, 4.0, 14.0, 2.0, own)?;
     p.text(&m.name, x + 25.0, y + 3.5, 204.0, 17.0, true, WHITE)?;
     p.text(&m.mood, x + 35.0 + nw, y + 6.0, 164.0, 14.0, false, SOFT)?;
-    // --- what the Sim does now, and how much waits behind it
-    if let Some(d) = m.doing.first() {
-        let (yy, more) = (y - 38.0, m.doing.len() - 1);
+    // --- what the Sim does now; what waits behind it as small signs
+    if let Some((d, kind)) = m.doing.first() {
+        let yy = y - 38.0;
         let l = p.width(&p.layout(d, 15.0, true, 270.0, 1.0)?)?;
-        let t = format!("+{more}");
-        let tl = if more > 0 { p.width(&p.layout(&t, 13.0, true, 60.0, 1.0)?)? + 24.0 } else { 0.0 };
-        p.block(x, yy, l + 40.0 + tl, 32.0, 16.0, PANEL)?;
-        p.block(x + 12.0, yy + 13.0, 6.0, 6.0, 3.0, own)?;
-        p.text(d, x + 25.0, yy + 4.5, l + 6.0, 15.0, true, WHITE)?;
-        if more > 0 {
-            p.block(x + l + 34.0, yy + 6.0, tl - 8.0, 20.0, 10.0, c(0xffffff, 0.16))?;
-            p.text(&t, x + l + 38.0, yy + 6.5, 60.0, 13.0, true, WHITE)?;
+        p.block(x, yy, l + 54.0, 32.0, 16.0, PANEL)?;
+        p.sign(deed(kind), x + 20.0, yy + 16.0, 14.0, own)?;
+        p.text(d, x + 38.0, yy + 4.5, l + 6.0, 15.0, true, WHITE)?;
+        let (rest, mut at) = (&m.doing[1..], x + l + 60.0);
+        for (_, k) in rest.iter().take(4) {
+            p.block(at, yy + 1.0, 30.0, 30.0, 15.0, PANEL)?;
+            p.sign(deed(k), at + 15.0, yy + 16.0, 13.0, WHITE)?;
+            at += 34.0;
         }
+        if rest.len() > 4 { p.text(&format!("+{}", rest.len() - 4), at + 2.0, yy + 6.0, 40.0, 14.0, true, WHITE)?; }
     }
     if m.help {
         let v = [("A", "Do, walk"), ("B", "Cancel"), ("X", "Needs"), ("Y", "Menu"), ("LB RB", "Change Sim"), ("=", "Pause")];
@@ -353,7 +354,15 @@ fn icon(id: &str) -> &'static str {
     match id {
         "nHunger" => NEEDS[0], "nEnergy" => NEEDS[1], "nBladder" => NEEDS[2], "nHygiene" => NEEDS[3], "nFun" => NEEDS[4], "nSocial" => NEEDS[5],
         "kI" => "\u{1F392}", "kL" | "skills" => "\u{1F4C8}", "kJ" => "\u{1F4BC}", "kR" => "\u{1F465}", "kG" | "aims" => "\u{2B50}", "kY" => "\u{1F464}", "phone" => "\u{E8EA}",
-        "kM" => "\u{1F5FA}", "kF2" => "\u{1F528}", "kESC" => "\u{E713}", "leave" => "\u{1F6AA}", _ => "\u{1F6D1}",
+        "kM" => "\u{1F5FA}", "kF2" => "\u{1F528}", "kESC" => "\u{E713}", "leave" => "\u{1F6AA}", _ => "\u{E711}",
+    }
+}
+/// The sign of an action.
+fn deed(kind: &str) -> &'static str {
+    match kind {
+        "sleep" => "\u{1F6CF}", "toilet" => NEEDS[2], "wash" => NEEDS[3], "swim" => "\u{1F3CA}", "sport" => "\u{1F3CB}", "cook" => "\u{1F373}", "drink" => "\u{1F379}", "eat" => NEEDS[0], "clean" => "\u{1F9F9}",
+        "phone" => "\u{E8EA}", "game" => NEEDS[4], "tv" => "\u{1F4FA}", "music" => "\u{1F3B5}", "book" => "\u{1F4D6}", "write" => "\u{270F}", "paint" => "\u{1F3A8}", "repair" => "\u{1F527}", "garden" => "\u{1F331}",
+        "work" => "\u{1F4BC}", "away" => "\u{1F6AA}", "sit" => "\u{1FA91}", "love" => "\u{2764}", "baby" => "\u{1F37C}", "fire" => "\u{1F525}", "fish" => "\u{1F3A3}", "mail" => "\u{2709}", "dress" => "\u{1F455}", "craft" => "\u{2702}", "shop" => "\u{1F6D2}", "walk" => "\u{1F45F}", "talk" => NEEDS[5], _ => "\u{E768}",
     }
 }
 /// Choices in a circle: the stick points at one, its name stands in the middle.

@@ -517,14 +517,13 @@ class Couch:
             cost = along + side * 2.2 - (0.12 if o.is_sim else 0)
             if (best is None or cost < best) and self.usable(o): best, keep = cost, (x, y, o)
         if keep: self.jump[p] = 'J\t%d\t%f\t%f' % (self.n, keep[0], keep[1])
+    DEED = {'Hunger': 'eat', 'Energy': 'sleep', 'Bladder': 'toilet', 'Hygiene': 'wash', 'Fun': 'game', 'Social': 'talk'}
     SAY = {'Hunger': 'Eat something', 'Energy': 'Get some sleep', 'Bladder': 'Go to the toilet', 'Hygiene': 'Get clean', 'Fun': 'Have fun', 'Social': 'Talk to someone'}
     def plan(self, p):
         """what a Sim who is away does once back"""
         i = self.info(p)
         if i is None: return
-        rows = [[t, 'n' + n, 0, '', 0] for n, t in self.SAY.items()] + [['Forget it all', 'stop', 0, '', 0]] + ([['Leave the game', 'leave', 0, '', 0]] if p == 1 else [])
-        self.menu[p] = {'title': 'When %s is back...' % i.first_name, 'path': [], 'rows': rows, 'items': [], 'sim': None, 'n': self.n,
-                        'text': ['M\tWhen %s is back...' % i.first_name] + ['I\t%s\t%s\t\t0' % (r[1], r[0]) for r in rows]}
+        self.round(p, 'When %s is back' % i.first_name, [[t, 'n' + n] for n, t in self.SAY.items()] + [['Forget it all', 'stop']])
     def info(self, p): return next((i for i in services.active_household().sim_info_gen() if i.sim_id == self.own[p]), None)
     def back(self):
         """starts what was planned for a Sim who came home"""
@@ -571,6 +570,31 @@ class Couch:
         r = [i for i in sim.get_all_running_and_queued_interactions() if i.visible and i.is_super and not i.is_finishing]
         return r
 
+    # what kind of thing an action is, for its sign; its inner name is English in every language of the game
+    # (a sign, whole words of the name; endings like -s and -ing count too)
+    KINDS = tuple((k, tuple(w.split())) for k, w in (
+        ('love', 'woohoo tryforbaby kiss flirt romance makeout'), ('baby', 'baby infant toddler crib diaper highchair playmat'), ('fire', 'fire fireplace bonfire firepit extinguish'),
+        ('sleep', 'sleep nap bed tent hammock'), ('toilet', 'toilet potty outhouse'), ('wash', 'shower bath bathtub wash teeth hottub sauna'), ('swim', 'swim pool pond canoe snorkel'),
+        ('sport', 'workout treadmill weight jog yoga punching dance basketball climb skate ski snowboard'), ('cook', 'cook bake grill recipe stove oven'), ('drink', 'drink bar coffee tea juice mixology keg'),
+        ('eat', 'eat fridge food snack meal serve feast cake'), ('clean', 'clean trash dish mop puddle laundry vacuum dumpster'), ('repair', 'repair fix upgrade break sabotage'),
+        ('fish', 'fish fishing'), ('garden', 'plant garden harvest water bonsai flower weed'), ('phone', 'phone cell cellphone call'), ('mail', 'mailbox mail bill'),
+        ('dress', 'vanity mirror outfit dresser clothes wardrobe makeup tattoo'), ('craft', 'craft crafting woodworking knitting papercraft brew candle pottery sew jewelry flowerarranging'),
+        ('shop', 'sales shop market stall vendor vending purchase buy store checkout'), ('tv', 'tv watch movie'), ('music', 'stereo music piano guitar violin listen dj organ lullaby sing microphone'),
+        ('game', 'computer videogame game chess toy play arcade dartboard foosball doll dollhouse blocks console'), ('book', 'read book bookshelf homework study research telescope microscope'), ('write', 'write writing journal'),
+        ('paint', 'paint painting easel draw canvas art camera photo'), ('work', 'career work school job'), ('away', 'leave travel door rabbithole'), ('sit', 'sit seat chair sofa loveseat bench'), ('walk', 'terrain gohere walk move goto go'),
+    ) for w in (w,))
+    KNOWN = {}
+    def kind(self, i):
+        name = type(i).__name__
+        if name not in self.KNOWN:
+            import re
+            t = [x.lower() for x in re.findall('[A-Z]?[a-z]+|[A-Z]+(?![a-z])', name)]
+            t += [a + b for a, b in zip(t, t[1:])] + [a + b + c for a, b, c in zip(t, t[1:], t[2:])]
+            forms = lambda w: (w, w + 's', w + 'ing', w + 'es', w + 'er')
+            self.KNOWN[name] = next((k for k, words in self.KINDS if any(f in t for w in words for f in forms(w))), None)
+        if self.KNOWN[name]: return self.KNOWN[name]
+        return 'talk' if getattr(i, 'is_social', False) or getattr(i.target, 'is_sim', False) else 'other'
+
     # --- each half's texts
     NEEDS = ('hunger', 'energy', 'bladder', 'hygiene', 'fun', 'social')
     def away(self, p):
@@ -579,7 +603,7 @@ class Couch:
         if i is None: return 'S\tNo Sim free\t\t'
         busy = self.at_work(i)
         out = ['S\t%s\t%s\t' % (i.first_name, 'is at school' if busy and (i.is_child or i.is_teen) else 'is at work' if busy else 'is out')]
-        return '\n'.join(out + ['Q\tLater: %s' % n[0] for n in self.later.get(self.own[p], [])])
+        return '\n'.join(out + ['Q\tLater: %s\t%s' % (n[0], self.DEED.get(n[1], 'other')) for n in self.later.get(self.own[p], [])])
     def modal(self):
         """a window of the game that wants an answer is open (its menu, its options...): 1; 2 if we show its question ourselves"""
         from clock import GameSpeedChangeSource as W
@@ -600,7 +624,7 @@ class Couch:
         except Exception: mood = ''
         out = ['S\t%s\t%s\t%s' % (sim.sim_info.first_name, mood, ','.join('%d' % v.get(n, -1) for n in self.NEEDS))]
         out.append(clock_)
-        out += ['Q\t' + n for n in (self.words.say(i.get_name()) for i in self.doing(sim)[:7]) if n.strip(' .')][:6]
+        out += ['Q\t%s\t%s' % q for q in ((self.words.say(i.get_name()), self.kind(i)) for i in self.doing(sim)[:9]) if q[0].strip(' .')][:8]
         return '\n'.join(out)
     def dialogs(self):
         """a question the game asks goes to the player whose Sim it is about"""

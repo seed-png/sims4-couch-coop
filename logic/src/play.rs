@@ -290,6 +290,7 @@ fn pads(a: &mut All, now: Instant) {
     let look = a.tried.is_none_or(|t| (now - t).as_secs_f32() > 2.0);
     if look { a.tried = Some(now); }
     ps::start();
+    crate::mouse::steam::watch();
     // the PlayStation ones first: Steam may show one of them a second time as an Xbox controller
     for id in (ps::FIRST..ps::FIRST + 4).chain(0..4u32) {
         let real = id >= ps::FIRST;
@@ -331,8 +332,9 @@ fn hear(i: usize, t: &mut Talk) {
         if t.model.note != was.note && !t.model.note.is_empty() { t.buzz.0 = 0.5; }
         let title = t.model.menu.as_ref().map_or(String::new(), |m| format!("{}|{}", m.title, m.rows.len()));
         if title != t.title {
-            // a menu starts at what was chosen in it the last time
-            let last = t.chose.iter().find(|c| c.0 == title).map(|c| c.1.clone());
+            // a menu starts at what was chosen in it the last time; the needs start at the worst one
+            let needs = t.model.menu.as_ref().is_some_and(|m| m.rows.iter().any(|r| r.id == "stop"));
+            let last = t.chose.iter().find(|c| c.0 == title && !needs).map(|c| c.1.clone());
             t.at = last.and_then(|l| t.model.menu.as_ref()?.rows.iter().position(|r| r.label == l && r.off.is_empty())).unwrap_or(0);
             t.title = title;
         }

@@ -264,4 +264,4 @@ pub unsafe extern "C" fn before(s: P, n: usize) {
     }
 }
 #[no_mangle]
-pub unsafe extern "C" fn stop() { ps::stop(); body::stop(); ui::stop(); twin::stop(); spot::stop(); tables::unhook(); }
+pub unsafe extern "C" fn stop() { mouse::steam::stop(); ps::stop(); body::stop(); ui::stop(); twin::stop(); spot::stop(); tables::unhook(); }
