@@ -9,10 +9,11 @@ Split-screen for two players on one PC, in one running game, each with their own
 | | |
 |---|---|
 | ![The wheel menu](docs/wheel.jpg) | ![Skills](docs/skills.jpg) |
+| ![One player downstairs, one upstairs](docs/floors.jpg) | |
 
 ## What it does
 
-- Left half for player 1, right half for player 2. Each half has its own camera and follows its own Sim.
+- Left half for player 1, right half for player 2. Each half has its own camera, follows its own Sim and shows the floor that Sim is on.
 - Point and click with the left stick, as you would with a mouse.
 - Each player sees their Sim's needs, mood and action queue, and gets their own menus and questions from the game.
 - Both players can open everything else the game has: inventory, career, relationships, travel map, phone, build and buy. Those open on the whole screen for the player who asked, only that player's controller works in them, and the game waits meanwhile.
@@ -86,7 +87,8 @@ Player 2 leaves with the last entry of the main wheel. A player whose controller
 - Both players are always on the same lot, because the game only runs one at a time. When one travels, choose who comes along.
 - Build and buy, the map and the game's other pages use the whole screen, one player at a time.
 - After an update of The Sims 4 the split may not work until the mod is updated. The game then runs as usual and says so once.
-- Untested: the EA app version, other game versions, houses with several floors, long evenings, laptops and slower PCs.
+- While the players are on different floors the game runs slower: about 108 instead of 185 pictures a second on the test PC, shared by both halves.
+- Untested: the EA app version, other game versions, basements, long evenings, laptops and slower PCs.
 - The older DirectX 9 version of the game doesn't work with it.
 
 ## If something goes wrong

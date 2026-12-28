@@ -197,12 +197,15 @@ pub fn every() {
         let script = sim.at;
         if sim.here { sim.at = body::at(i, sim.at); }
         if i == 1 { slip = std::array::from_fn(|k| sim.at[k] - script[k]); smooth = sim.at != script; }
-        if sim.here && !p.known { (p.look, p.known, p.turn, p.follow, p.at) = (up(sim.at), true, sim.facing + 0.6, true, [0.5, 0.5]); }
+        // (a view that only began somewhere because the Sim was not there yet, and was left alone since, starts over at the Sim)
+        static LOOSE: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
+        if sim.here && (!p.known || (LOOSE[i].swap(false, Relaxed) && p.follow)) { (p.look, p.known, p.turn, p.far, p.follow, p.at) = (up(sim.at), true, sim.facing + 0.6, NEW.far, true, [0.5, 0.5]); }
         if !sim.here {
             // no Sim to look after: a free view that stays where it was, or begins at the other player's Sim
             let other = link::who(1 - i);
             // (with everybody out, at work for example, the lot stays in view; no place at all = the game is loading or in its menu)
             if !other.here && !sim.out { p.known = false; } else if !p.known {
+                LOOSE[i].store(true, Relaxed);
                 p.far = if other.here { p.far } else { 16.0 };
                 (p.look, p.known, p.follow) = (up(if other.here { other.at } else { sim.at }), true, true);
             }
