@@ -241,6 +241,7 @@ pub fn every() {
     let two = a.two && a.p[1].known && !game && !crate::twin::FAIL.load(Relaxed);
     if two && !TWO.load(Relaxed) { crate::mouse::walls(); }
     TWO.store(two, Relaxed);
+    crate::mouse::park(two, dt);
     if a.beat % 600 == 1 { log(&format!("in front {} pads {:?} game {game} waiting {}", crate::mouse::front(), a.p.map(|p| p.pad.map(|d| (d.id, d.buttons))), a.waiting)); }
     ON.store(!game && !crate::twin::FAIL.load(Relaxed) && a.p.iter().any(|p| p.pad.is_some()), Relaxed);
 }

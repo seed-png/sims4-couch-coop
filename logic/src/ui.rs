@@ -285,56 +285,66 @@ unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
     if let Some(u) = m.menu.as_ref().filter(|u| u.wheel) { wheel(p, own, u, m, w, h)?; }
     if let Some(u) = m.menu.as_ref().filter(|u| !u.wheel) {
         const SHOW: usize = 9;
-        let card = !u.sub[0].is_empty();
-        let (mw, rh) = (430.0, if card { 56.0 } else { 44.0 });
+        let card = !u.sub[1].is_empty();
+        let ask = !u.text.is_empty();
+        let rh = if card { 48.0 } else { 40.0 };
+        let left = if card { 66.0 } else { 24.0 };
+        let wide = |s: &str, size: f32, bold: bool| -> Result<f32> { p.width(&p.layout(s, size, bold, 430.0, 1.0)?) };
+        let n = u.rows.len().min(SHOW);
+        let from = m.at.saturating_sub(SHOW / 2).min(u.rows.len().saturating_sub(SHOW));
+        // only as wide as what it says; all rows count, so it does not jump while scrolling
+        let word = if card { u.sub[1].as_str() } else { "Choose" };
+        let no = if card { "Close" } else { "Back" };
+        let (lw, ln) = (wide(word, 14.0, false)?, wide(no, 14.0, false)?);
+        let mut need = wide(&u.title, 19.0, true)?.max(28.0 + lw + if ask { 0.0 } else { 18.0 + 28.0 + ln }) + 44.0;
+        for r in &u.rows { need = need.max(left + wide(&r.label, 16.0, true)? + if r.inside > 0 { 50.0 } else { 26.0 }); }
+        let mw = if ask { 430.0 } else { need.clamp(190.0, 400.0) };
         let tl = p.layout(&u.text, 16.0, false, mw - 44.0, 12.0)?;
         let mut tm = DWRITE_TEXT_METRICS::default();
         tl.GetMetrics(&mut tm)?;
-        let th = if card { 24.0 } else if u.text.is_empty() { 0.0 } else { tm.height / p.k + 16.0 };
-        let n = u.rows.len().min(SHOW);
-        let from = m.at.saturating_sub(SHOW / 2).min(u.rows.len().saturating_sub(SHOW));
-        let mh = 62.0 + th + n as f32 * rh + 46.0;
-        let (x, y) = if u.text.is_empty() { (w - 22.0 - mw, (h - mh) / 2.0) } else { ((w - mw) / 2.0, (h - mh) / 2.0) };
-        p.block(x, y, mw, mh, 18.0, c(0x10161c, 0.90))?;
-        p.text(&u.title, x + 22.0, y + 15.0, mw - 44.0, 21.0, true, WHITE)?;
-        if card { p.text(&u.sub[0], x + 22.0, y + 45.0, mw - 44.0, 15.0, false, SOFT)?; }
-        else if th > 0.0 { p.d.DrawTextLayout(Vector2 { X: (x + 22.0) * p.k, Y: (y + 54.0) * p.k }, &tl, &p.brush(c(0xd5dde1, 1.0))?, D2D1_DRAW_TEXT_OPTIONS_CLIP); }
+        let th = if card && !u.sub[0].is_empty() { 20.0 } else if !ask { 0.0 } else { tm.height / p.k + 16.0 };
+        let mh = 50.0 + th + n as f32 * rh + 42.0;
+        let (x, y) = if ask { ((w - mw) / 2.0, (h - mh) / 2.0) } else { (w - 22.0 - mw, (h - mh) / 2.0) };
+        p.block(x, y, mw, mh, 18.0, c(0x10161c, 0.86))?;
+        p.text(&u.title, x + 22.0, y + 13.0, mw - 40.0, 19.0, true, WHITE)?;
+        if card { if th > 0.0 { p.text(&u.sub[0], x + 22.0, y + 40.0, mw - 40.0, 14.0, false, SOFT)?; } }
+        else if ask { p.d.DrawTextLayout(Vector2 { X: (x + 22.0) * p.k, Y: (y + 48.0) * p.k }, &tl, &p.brush(c(0xd5dde1, 1.0))?, D2D1_DRAW_TEXT_OPTIONS_CLIP); }
         for (i, r) in u.rows.iter().enumerate().skip(from).take(n) {
-            let yy = y + 56.0 + th + (i - from) as f32 * rh;
+            let yy = y + 46.0 + th + (i - from) as f32 * rh;
             let on = i == m.at;
-            if on { p.block(x + 10.0, yy, mw - 20.0, rh - 4.0, 10.0, own)?; }
-            let col = if !r.off.is_empty() { if on { c(0x10161c, 0.7) } else { c(0x7d8a92, 1.0) } } else if on { c(0x0c1216, 1.0) } else { WHITE };
-            if let Some(g) = &r.ring {
-                // the ring keeps its dark middle, also on the chosen row
-                p.ring(x + 20.0, yy + 6.0, 40.0, g.part as f32 / 100.0, 0x63d471)?;
-                if g.mid.starts_with('\u{e73e}') { p.sign(&g.mid, x + 40.0, yy + 26.0, 17.0, c(0x63d471, 1.0))?; }
-                else if !g.mid.is_empty() { let l = p.width(&p.layout(&g.mid, 17.0, true, 40.0, 1.0)?)?; p.text(&g.mid, x + 40.0 - l / 2.0, yy + 14.0, l + 4.0, 17.0, true, WHITE)?; }
-                let cw = if g.count.is_empty() { 0.0 } else { p.width(&p.layout(&g.count, 16.0, true, 160.0, 1.0)?)? };
-                if cw > 0.0 { p.text(&g.count, x + mw - 26.0 - cw, yy + 15.0, cw + 6.0, 16.0, true, col)?; }
-                let t = p.layout(&r.label, 16.0, false, mw - 74.0 - 26.0 - cw - 14.0, 2.0)?;
-                let mut z = DWRITE_TEXT_METRICS::default();
-                t.GetMetrics(&mut z)?;
-                p.d.DrawTextLayout(Vector2 { X: (x + 74.0) * p.k, Y: (yy + 26.0) * p.k - z.height / 2.0 }, &t, &p.brush(col)?, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                continue
+            if on {
+                p.block(x + 8.0, yy, mw - 16.0, rh - 2.0, 10.0, c(0xffffff, 0.13))?;
+                p.block(x + 8.0, yy + 10.0, 4.0, rh - 22.0, 2.0, own)?;
             }
-            p.text(&r.label, x + 24.0, yy + 8.0, mw - 84.0, 17.0, on, col)?;
-            if r.inside > 0 { p.text("\u{203a}", x + mw - 36.0, yy + 2.0, 20.0, 24.0, true, col)?; }
+            let col = if !r.off.is_empty() { c(0x7d8a92, 1.0) } else { WHITE };
+            if let Some(g) = &r.ring {
+                p.ring(x + 18.0, yy + 5.0, 36.0, g.part as f32 / 100.0, 0x63d471)?;
+                if g.mid.starts_with('\u{e73e}') { p.sign(&g.mid, x + 36.0, yy + 23.0, 15.0, c(0x63d471, 1.0))?; }
+                else if !g.mid.is_empty() {
+                    let size = match g.mid.chars().count() { 1 | 2 => 15.0, 3 => 12.0, _ => 10.0 };
+                    let l = wide(&g.mid, size, true)?;
+                    p.text(&g.mid, x + 36.0 - l / 2.0, yy + 23.0 - size * 0.68, l + 4.0, size, true, WHITE)?;
+                }
+            }
+            let t = p.layout(&r.label, 16.0, on, mw - left - if r.inside > 0 { 44.0 } else { 18.0 }, if card { 2.0 } else { 1.0 })?;
+            let mut z = DWRITE_TEXT_METRICS::default();
+            t.GetMetrics(&mut z)?;
+            p.d.DrawTextLayout(Vector2 { X: (x + left) * p.k, Y: (yy + rh / 2.0 - 1.0) * p.k - z.height / 2.0 }, &t, &p.brush(col)?, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            if r.inside > 0 { p.text("\u{203a}", x + mw - 32.0, yy + 3.0, 20.0, 22.0, true, SOFT)?; }
         }
         if u.rows.len() > n {
-            let (ty, tall) = (y + 58.0 + th, n as f32 * rh - 8.0);
+            let (ty, tall) = (y + 50.0 + th, n as f32 * rh - 8.0);
             p.block(x + mw - 6.0, ty, 3.0, tall, 1.5, c(0xffffff, 0.12))?;
             p.block(x + mw - 6.0, ty + tall * from as f32 / u.rows.len() as f32, 3.0, tall * n as f32 / u.rows.len() as f32, 1.5, c(0xffffff, 0.5))?;
         }
-        let yy = y + mh - 36.0;
+        let yy = y + mh - 34.0;
         let why = u.rows.get(m.at).map_or("", |r| r.off.as_str());
         if why.is_empty() {
             p.button("A", x + 22.0, yy, 0x7bd88f)?;
-            let word = if card { u.sub[1].as_str() } else { "Choose" };
-            let l = p.width(&p.layout(word, 15.0, false, 260.0, 1.0)?)?;
-            p.text(word, x + 50.0, yy, l + 6.0, 15.0, false, SOFT)?;
-            let bx = if card { x + 50.0 + l + 24.0 } else { x + 124.0 };
-            if u.text.is_empty() { p.button("B", bx, yy, 0xf0776c)?; p.text(if card { "Close" } else { "Back" }, bx + 28.0, yy, 80.0, 15.0, false, SOFT)?; }
-        } else { p.text(why, x + 22.0, yy, mw - 44.0, 14.5, false, c(0xf2c14e, 1.0))?; }
+            p.text(word, x + 50.0, yy + 0.5, lw + 6.0, 14.0, false, SOFT)?;
+            let bx = x + 50.0 + lw + 18.0;
+            if !ask { p.button("B", bx, yy, 0xf0776c)?; p.text(no, bx + 28.0, yy + 0.5, ln + 6.0, 14.0, false, SOFT)?; }
+        } else { p.text(why, x + 22.0, yy, mw - 40.0, 14.0, false, c(0xf2c14e, 1.0))?; }
     }
     Ok(())
 }

@@ -140,15 +140,20 @@ class Couch:
             struct.pack_into('<3f', self.m, 128 + p * 16, h[0], h[1], h[2])
         self.n += 1
         struct.pack_into('<I', self.m, 0, self.n)
+    # how high the head is compared with standing; the script only knows the joints of a standing Sim
+    LOW = (('sit', 0.64), ('kneel', 0.64), ('bath', 0.45), ('tub', 0.6), ('sleep', 0.45), ('bed', 0.45), ('lie', 0.4), ('nap', 0.45), ('relax', 0.45))
     def head(self, s):
         """the top of the Sim's head, also when sitting or lying"""
         t = s.position
+        try: name = str(s.posture).lower()
+        except Exception: name = ''
+        low = next((v for k, v in self.LOW if name.startswith(k)), 1.0)
         try:
             import sims4.hash_util
             j = s.get_joint_transform_for_joint(sims4.hash_util.hash32('b__Head__')).translation
-            if abs(j.x - t.x) < 2 and abs(j.z - t.z) < 2 and 0.1 < j.y - t.y < 2.5: return (j.x, j.y + 0.22, j.z)
+            if abs(j.x - t.x) < 2 and abs(j.z - t.z) < 2 and 0.1 < j.y - t.y < 2.5: return (j.x, t.y + (j.y - t.y) * low + 0.22, j.z)
         except Exception: pass
-        return (t.x, t.y + (1.0 if getattr(s.sim_info, 'is_child', False) else 1.75), t.z)
+        return (t.x, t.y + (1.0 if getattr(s.sim_info, 'is_child', False) else 1.75) * low, t.z)
     def show(self, p, text):
         """text for player p's half of the screen"""
         if text == self.sent[p]: return
@@ -422,10 +427,10 @@ class Couch:
         a = i.primary_aspiration
         steps = [k for k, v in a.aspirations.items() if v is m] if a is not None and hasattr(a.aspirations, 'items') else []
         name = self.words.say(m.display_name)
-        text = ['M\t' + (self.words.say(a.display_text) if a is not None else name), 'U\t%s\tRewards (%s points)' % ('Step %d of %d: %s' % (int(steps[0]), len(a.aspirations), name) if steps else name, format(int(i.get_satisfaction_points()), ','))]
+        text = ['M\t' + (self.words.say(a.display_text) if a is not None else name), 'U\t%s\tRewards \u00b7 %s' % ('Step %d of %d' % (int(steps[0]), len(a.aspirations)) if steps else name, format(int(i.get_satisfaction_points()), ','))]
         for done, c, n, t, money, _ in goals:
-            s = '\u00a7' if money else ''
-            text += ['I\tkG\t%s\t\t0' % t, 'O\t%d\t%s\t%s' % (100 if done else 100 * c / n if n else 0, '' if n <= 1 else '%s%s / %s%s' % (s, format(int(n if done else max(c, 0)), ','), s, format(int(n), ',')), '\ue73e' if done else '')]
+            c = int(max(c, 0))
+            text += ['I\tkG\t%s\t\t0' % t, 'O\t%d\t\t%s' % (100 if done else 100 * c / n if n else 0, '\ue73e' if done else '' if n <= 1 else c if c < 1000 else '%dk' % (c // 1000))]
         self.card(p, 'aims', text)
     def skills(self, p):
         """the level of every skill the Sim has practised, and how far the next one is"""
@@ -438,8 +443,8 @@ class Couch:
             a, b = (0, 1) if top else (s.get_skill_value_for_level(n), s.get_skill_value_for_level(n + 1))
             got.append((-n, self.words.say(s.stat_name), 100 if top else max(0, min(99, 100 * (v - a) / (b - a))) if b > a else 0, top))
         if not got: self.menu[p] = None; return self.tell(p, '%s has no skills yet' % (i.first_name if i else 'Nobody'))
-        text = ['M\t%s’s skills' % i.first_name, 'U\tProgress to the next level\tAll about skills']
-        for n, name, part, top in sorted(got): text += ['I\tkL\t%s\t\t0' % name, 'O\t%d\t%s\t%d' % (part, 'Highest' if top else '%d %%' % part, -n)]
+        text = ['M\t%s’s skills' % i.first_name, 'U\t\tDetails']
+        for n, name, part, top in sorted(got): text += ['I\tkL\t%s\t\t0' % name, 'O\t%d\t\t%d' % (part, -n)]
         self.card(p, 'skills', text)
     def card(self, p, kind, text):
         """rows with a ring; every one leads to the game's own page about it"""
@@ -594,7 +599,7 @@ class Couch:
     def heard(self, d, m):
         """a notice (skill reached, bill arrived...) goes to the half of the Sim it is about"""
         who = getattr(d.owner, 'sim_id', 0) if d.owner is not None else 0
-        t = ' '.join(x for x in (self.words.say(m.title) if m.HasField('title') else '', self.words.say(m.text)) if x)
+        t = ': '.join(x for x in (self.words.say(m.title) if m.HasField('title') else '', self.words.say(m.text)) if x)
         if len(t) > 190: t = t[:187].rsplit(' ', 1)[0] + '...'
         for p in ((0,) if who and who in (self.sims[0], self.own[0]) else (1,) if who and who in (self.sims[1], self.own[1]) else (0, 1)): self.note[p] = (t, time.time() + 7)
     def old(self):

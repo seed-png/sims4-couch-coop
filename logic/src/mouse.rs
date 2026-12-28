@@ -103,6 +103,24 @@ pub fn walls() {
         }
     });
 }
+/// With the split on, the PC's own pointer lies over the game's (hidden) money display. In the middle of the screen it would
+/// touch another thing in every picture, as the cameras take turns, and the game gets slower and slower from that.
+pub fn park(split: bool, dt: f32) {
+    static REST: std::sync::Mutex<([i32; 2], f32)> = std::sync::Mutex::new(([-1, -1], 9.0));
+    let mut r = REST.lock().unwrap();
+    if !split { r.1 = 9.0; return }
+    unsafe {
+        let mut p = windows::Win32::Foundation::POINT::default();
+        if GetCursorPos(&mut p).is_err() || !front() { return }
+        let (w, h) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+        let to = [w / 20, h - h / 80];
+        if [p.x, p.y] == to { return }
+        // somebody uses the mouse: only once it lies still
+        r.1 = if [p.x, p.y] == r.0 || r.1 > 8.0 { r.1 + dt } else { 0.0 };
+        r.0 = [p.x, p.y];
+        if r.1 > 3.0 { let _ = SetCursorPos(to[0], to[1]); r.1 = 0.0; }
+    }
+}
 /// Is the game what the player looks at?
 pub fn front() -> bool {
     let mut who = 0;
