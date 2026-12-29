@@ -33,11 +33,27 @@ Split-screen for two players on one PC, in one running game, each with their own
 1. **Back up your saves.** Copy the folder `Documents\Electronic Arts\The Sims 4\saves` somewhere safe. If your Documents folder is in OneDrive, look there.
 2. Close the game. Download the newest zip from the [Releases](https://github.com/seed-png/sims4-couch-coop/releases) page and unpack it.
 3. Open the game's folder. In Steam: right-click The Sims 4 > Manage > Browse local files. Then go to `Game\Bin`, where `TS4_x64.exe` is.
-4. Copy the two files `dxgi.dll` and `couchcoop.dll` into that folder. If there already is a `dxgi.dll`, stop: another add-on, such as ReShade, uses that name, and the two can't be used together.
+4. Copy the two files `dxgi.dll` and `couchcoop.dll` into that folder. If there already is a `dxgi.dll`, stop: another add-on uses that name. If it's ReShade, see [With ReShade](#with-reshade).
 5. Start the game as usual. In Game Options > Graphics, set Display Type to **Windowed Fullscreen**.
 6. Connect the controllers and load your household. **Player 1 presses Menu (≡)**, then **player 2 presses Menu (≡)**. On PlayStation controllers that is Options.
 
 You don't have to turn on script mods, and nothing goes into the Mods folder.
+
+### With ReShade
+
+ReShade is a `dxgi.dll` too, so our mod comes with a second file that ReShade loads for you.
+
+1. If our `dxgi.dll` is in `Game\Bin`, delete it. Then install ReShade for `TS4_x64.exe`, with DirectX 10/11/12.
+2. Copy the two files from the folder `Only with ReShade` into `Game\Bin`.
+3. Open `ReShade.ini` in `Game\Bin` with Notepad. Find the lines below and change them, or add them at the end if they aren't there:
+
+```ini
+[PROXY]
+EnableProxyLibrary=1
+ProxyLibrary=couchcoop-reshade.dll
+```
+
+Color effects work on both halves, and our menus stay clear of them. Leave out effects that mix several frames, such as motion blur or temporal smoothing (TAA): they blend the two players' views into each other. Effects that use depth, such as background blur, are not tested. We tested with ReShade 6.9.1 on Steam.
 
 **Sitting on the couch?** Make the game's own menus larger: Game Options > Accessibility > UI Scale.
 

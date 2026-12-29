@@ -29,6 +29,9 @@ zip_ = ROOT / "dist" / f"sims4-couch-coop-{version}.zip"
 with zipfile.ZipFile(zip_, "w", zipfile.ZIP_DEFLATED) as z:
     for name, p in files.items():
         z.write(p, f"Copy into Game-Bin/{name}")
+    # with ReShade, which is dxgi.dll itself and loads ours through [PROXY] in ReShade.ini: the same loader, another name
+    z.write(files["dxgi.dll"], "Only with ReShade/couchcoop-reshade.dll")
+    z.write(files["couchcoop.dll"], "Only with ReShade/couchcoop.dll")
     for extra in ("README.md", "LICENSE"):
         z.write(ROOT / extra, extra)
 print(zip_, zip_.stat().st_size, "bytes")
