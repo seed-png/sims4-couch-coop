@@ -4,6 +4,7 @@ mod body;
 mod join;
 mod search;
 mod link;
+mod desk;
 mod mouse;
 mod paint;
 mod play;

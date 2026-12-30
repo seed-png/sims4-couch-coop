@@ -23,7 +23,12 @@ pub mod steam {
     unsafe extern "system" fn keys(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         if n == 0 {
             let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
-            if k.flags.contains(LLKHF_INJECTED) && !k.flags.contains(LLKHF_UP) && k.dwExtraInfo != OURS && front() { KEPT.fetch_add(1, Relaxed); return LRESULT(1) }
+            let up = k.flags.contains(LLKHF_UP);
+            if k.dwExtraInfo != OURS && (up || front()) {
+                if k.flags.contains(LLKHF_INJECTED) && !up && crate::ps::any() { KEPT.fetch_add(1, Relaxed); return LRESULT(1) }
+                // (somebody who plays over the network has made-up keys too)
+                if crate::desk::key(k.vkCode, !up, k.flags.contains(LLKHF_ALTDOWN)) { return LRESULT(1) }
+            }
         }
         CallNextHookEx(None, n, w, l)
     }
@@ -31,26 +36,29 @@ pub mod steam {
         if n == 0 {
             let m = &*(l.0 as *const MSLLHOOKSTRUCT);
             let up = matches!(w.0 as u32, WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP);
-            if m.flags & LLMHF_INJECTED != 0 && !up && m.dwExtraInfo != OURS && front() { KEPT.fetch_add(1, Relaxed); return LRESULT(1) }
+            if m.dwExtraInfo != OURS && (up || front()) {
+                if m.flags & LLMHF_INJECTED != 0 && !up && crate::ps::any() { KEPT.fetch_add(1, Relaxed); return LRESULT(1) }
+                if crate::desk::mouse(w.0 as u32, m.pt, m.mouseData) { return LRESULT(1) }
+            }
         }
         CallNextHookEx(None, n, w, l)
     }
-    /// once a picture
-    pub fn watch() {
-        let (on, t) = (crate::ps::any(), THREAD.load(SeqCst));
+    /// once a picture; `desk`: keyboard and mouse may be player 1's
+    pub fn watch(desk: bool) {
+        let (on, t) = (desk || crate::ps::any(), THREAD.load(SeqCst));
         if STOP.load(SeqCst) || on == (t != 0) || BUSY.swap(true, SeqCst) { return }
         if !on { end(); BUSY.store(false, SeqCst); return }
         std::thread::spawn(|| unsafe {
             let a = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keys), None, 0);
             let b = SetWindowsHookExW(WH_MOUSE_LL, Some(moves), None, 0);
-            crate::log(&format!("PlayStation controller: keys made up by Steam stay out, {} {}", a.is_ok(), b.is_ok()));
+            crate::log(&format!("keyboard and mouse are watched, {} {}", a.is_ok(), b.is_ok()));
             let mut m = MSG::default();
             let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE);
             THREAD.store(GetCurrentThreadId(), SeqCst);
             BUSY.store(false, SeqCst);
             while GetMessageW(&mut m, None, 0, 0).0 > 0 {}
             for h in [a, b].into_iter().flatten() { let _ = UnhookWindowsHookEx(h); }
-            crate::log(&format!("PlayStation controller gone, {} kept out", KEPT.swap(0, Relaxed)));
+            crate::log(&format!("keyboard and mouse are free again, {} made up by Steam kept out", KEPT.swap(0, Relaxed)));
             THREAD.store(0, SeqCst);
         });
     }
@@ -78,7 +86,7 @@ unsafe fn key(v: VIRTUAL_KEY, down: bool) {
     SendInput(&[INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: v, wScan: MapVirtualKeyW(v.0 as u32, MAPVK_VK_TO_VSC) as u16, dwFlags: f, dwExtraInfo: OURS, ..Default::default() } } }], size_of::<INPUT>() as i32);
 }
 /// Where the picture of the game (the window in front) lies on the desktop: left, top, width, height.
-fn area() -> [i32; 4] {
+pub fn area() -> [i32; 4] {
     let mut i = WINDOWINFO { cbSize: size_of::<WINDOWINFO>() as u32, ..Default::default() };
     unsafe {
         let ok = GetWindowInfo(GetForegroundWindow(), &mut i).is_ok();

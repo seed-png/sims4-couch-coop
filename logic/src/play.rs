@@ -1,5 +1,5 @@
 //! The two players: their controllers, their cameras and their pointers.
-use crate::{body, link, log, paint, ps, ui};
+use crate::{body, desk, link, log, paint, ps, ui};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
 use std::time::Instant;
@@ -38,8 +38,10 @@ pub struct Talk { seen: u32, model: ui::Model, title: String, at: usize, orders:
     /// how far the view is on its way to another floor
     lifted: f32,
     /// the stick was let go since this list opened (it may still be tilted from choosing in the wheel)
-    calm: bool }
-const QUIET: Talk = Talk { seen: 0, model: ui::Model { name: String::new(), mood: String::new(), needs: [-1; 6], doing: vec![], clock: [0; 5], hover: String::new(), note: String::new(), menu: None, at: 0, aim: None, jump: (0, [0.0; 2]), game: None, zone: 0, family: 0, built: false, modal: false, asked: false, keys: 0, two: false, hot: [None; 2], both: false, help: false, call: 0, ps: false, lift: 0.0 }, title: String::new(), at: 0, orders: vec![], hover: None, held: None, shown: None, size: (0, 0), jumped: 0, to: None, down: [None; 2], buzz: (0.0, 0.0), aimed: None, goes: None, chose: vec![], coming: None, since: None, lifted: 0.0, calm: true };
+    calm: bool,
+    /// the first row in sight, with a mouse
+    top: usize }
+const QUIET: Talk = Talk { seen: 0, model: ui::Model { name: String::new(), mood: String::new(), needs: [-1; 6], doing: vec![], clock: [0; 5], hover: String::new(), note: String::new(), menu: None, at: 0, aim: None, jump: (0, [0.0; 2]), game: None, zone: 0, family: 0, built: false, desk: false, top: 0, modal: false, asked: false, keys: 0, two: false, hot: [None; 2], both: false, help: false, call: 0, ps: false, lift: 0.0 }, title: String::new(), at: 0, orders: vec![], hover: None, held: None, shown: None, size: (0, 0), jumped: 0, to: None, down: [None; 2], buzz: (0.0, 0.0), aimed: None, goes: None, chose: vec![], coming: None, since: None, lifted: 0.0, top: 0, calm: true };
 static TALK: Mutex<[Talk; 2]> = Mutex::new([QUIET; 2]);
 /// Player 2 chose to stop.
 static LEAVE: AtomicBool = AtomicBool::new(false);
@@ -70,8 +72,10 @@ fn leave() {
     OWNER.store(2, Relaxed);
 }
 const NEW: Player = Player { pad: None, look: [0.0; 3], turn: 0.0, tilt: 0.55, far: 7.0, follow: true, known: false, at: [0.5, 0.5], go: [0.0; 5] };
-pub struct All { pub p: [Player; 2], pub two: bool, pub head: [f32; 3], last: Option<Instant>, tried: Option<Instant>, taken: [bool; 12], beat: u32, joined: Option<Instant>, double: [bool; 4], lost: [Option<Instant>; 2], pub waiting: bool }
-pub static ALL: Mutex<All> = Mutex::new(All { p: [NEW; 2], two: false, head: [0.0; 3], last: None, tried: None, taken: [false; 12], beat: 0, joined: None, double: [false; 4], lost: [None; 2], waiting: false });
+pub struct All { pub p: [Player; 2], pub two: bool, pub head: [f32; 3], last: Option<Instant>, tried: Option<Instant>, taken: [bool; 12], beat: u32, joined: Option<Instant>, double: [bool; 4], lost: [Option<Instant>; 2], pub waiting: bool,
+    /// player 1's controller while player 1 uses keyboard and mouse, with its buttons; and what those do
+    spare: Option<(u32, u16)>, desk: desk::Now }
+pub static ALL: Mutex<All> = Mutex::new(All { p: [NEW; 2], two: false, head: [0.0; 3], last: None, tried: None, taken: [false; 12], beat: 0, joined: None, double: [false; 4], lost: [None; 2], waiting: false, spare: None, desk: desk::Now { mv: [0.0; 2], turn: [0.0; 2], wheel: 0.0, pan: [0.0; 2], buttons: 0, speed: None, stop: false, click: false, enter: false, touch: false } });
 /// Our cameras are in charge.
 pub static ON: AtomicBool = AtomicBool::new(false);
 pub static TWO: AtomicBool = AtomicBool::new(false);
@@ -232,12 +236,21 @@ pub fn every() {
         p.look[1] += step;
         // (the other player's menu in the middle: only they choose)
         if a_game || pause.is_some_and(|q| q != i) { continue }
-        let menu = say(i, p, &mut talk[i], two, now);
+        // player 1's mouse moves the pointer by itself
+        let dk = p.pad.is_some_and(|d| d.id == desk::DESK).then_some(a.desk);
+        if let Some(n) = dk {
+            let g = crate::mouse::area();
+            p.at[0] += n.mv[0] / (g[2] as f32 * if two { 0.5 } else { 1.0 });
+            p.at[1] += n.mv[1] / g[3] as f32;
+            p.at = [p.at[0].clamp(0.0, 1.1), p.at[1].clamp(0.0, 1.0)];
+        }
+        let menu = say(i, p, &mut talk[i], two, now, dk);
+        if i == 0 { MENU.store(menu, Relaxed); }
         if let Some(d) = p.pad {
             let t = &mut talk[i];
             let slow = if t.model.hover.is_empty() { 1.0 } else { 0.6 }; // the pointer sticks a little to things
             let d = if menu { Pad { left: [0.0; 2], ..d } } else { d };
-            let moving = d.left != [0.0; 2];
+            let moving = d.left != [0.0; 2] || dk.is_some_and(|n| n.mv != [0.0; 2]);
             let want = [-d.right[0] * 2.9, -d.right[1] * 1.8, (d.lt - d.rt) * 2.2, d.left[0] * if two { 1.25 } else { 0.7 } * slow, -d.left[1] * 0.7 * slow];
             for (k, w) in want.into_iter().enumerate() {
                 let quick = if w == 0.0 { 26.0 } else if k < 3 { 14.0 } else { 30.0 };
@@ -247,6 +260,18 @@ pub fn every() {
             p.tilt = (p.tilt + p.go[1] * dt).clamp(0.08, 1.45);
             p.far = (p.far * (1.0 + p.go[2] * dt)).clamp(2.0, 45.0);
             for k in 0..2 { p.at[k] += p.go[3 + k] * dt; }
+            if let (Some(n), false) = (dk, menu) {
+                p.turn -= n.turn[0] * 0.0045;
+                p.tilt = (p.tilt + n.turn[1] * 0.0035).clamp(0.08, 1.45);
+                p.far = (p.far * 0.88f32.powf(n.wheel)).clamp(2.0, 45.0);
+                if n.pan != [0.0; 2] {
+                    p.follow = false;
+                    let (s, c) = p.turn.sin_cos();
+                    let (x, z) = (n.pan[0] * p.far * 0.9 * dt, -n.pan[1] * p.far * 0.9 * dt);
+                    p.look[0] += c * x + s * z;
+                    p.look[2] += -s * x + c * z;
+                }
+            }
             // a jump: the pointer glides to the thing
             if t.model.jump.0 != t.jumped { t.jumped = t.model.jump.0; let j = t.model.jump.1; if t.jumped != 0 { t.to = Some([(j[0] + 1.0) / 2.0, (1.0 - j[1]) / 2.0]); } }
             if moving || menu { t.to = None; }
@@ -284,7 +309,11 @@ pub fn every() {
             for j in 0..3 { p.look[j] += (t[j] - p.look[j]) * k; }
         }
     }
-    if LEAVE.swap(false, Relaxed) { a.p[1].pad = None; a.two = false; }
+    if LEAVE.swap(false, Relaxed) {
+        // with player 1 at the keyboard, the controller is free for whoever comes next
+        if let (Some(d), true, None) = (a.p[1].pad, a.p[0].pad.is_some_and(|d| d.id == desk::DESK), a.spare) { a.spare = Some((d.id, !0)); }
+        a.p[1].pad = None; a.two = false;
+    }
     // two cameras in the very same place could not be told apart
     let (x, y) = (a.p[0].camera()[3], a.p[1].camera()[3]);
     if (0..3).all(|j| (x[j] - y[j]).abs() < 0.02) { a.p[1].turn += 0.03; }
@@ -310,7 +339,11 @@ pub fn every() {
     let ours = !game && !crate::twin::FAIL.load(Relaxed) && a.p.iter().any(|p| p.pad.is_some());
     ON.store(ours, Relaxed);
     crate::mouse::park(ours, dt);
+    let any = a.p.iter().any(|p| p.pad.is_some()) || a.spare.is_some();
+    desk::mode(if !crate::mouse::front() || !a.p[0].known || !any || crate::twin::FAIL.load(Relaxed) { desk::PASS } else if ours { desk::OURS } else if owner == 1 { desk::OTHER } else { desk::GAME });
 }
+/// A list or wheel of player 1 is open.
+static MENU: AtomicBool = AtomicBool::new(false);
 fn up(p: [f32; 3]) -> [f32; 3] { [p[0], p[1] + 1.1, p[2]] }
 fn pads(a: &mut All, now: Instant) {
     // the game switches all controllers off when it loses the screen, and not always on again
@@ -321,21 +354,59 @@ fn pads(a: &mut All, now: Instant) {
     // empty places are slow to ask, so only every other second
     if a.tried.is_none() { for (i, id) in link::pads().into_iter().enumerate() { if let Some(id) = id { a.p[i].pad = Some(Pad { id, buttons: !0, was: !0, left: [0.0; 2], right: [0.0; 2], lt: 0.0, rt: 0.0 }); if i == 1 { a.two = true; } } } }
     link::unknown_game(crate::twin::FAIL.load(Relaxed));
-    link::keep_pads([0, 1].map(|i| a.p[i].pad.map(|p| p.id)));
+    link::keep_pads([0, 1].map(|i| a.p[i].pad.map(|p| p.id).and_then(|id| if id == desk::DESK { a.spare.map(|s| s.0) } else { Some(id) })));
     let look = a.tried.is_none_or(|t| (now - t).as_secs_f32() > 2.0);
     if look { a.tried = Some(now); }
     ps::start();
-    crate::mouse::steam::watch();
+    let any = a.p.iter().any(|p| p.pad.is_some());
+    crate::mouse::steam::watch(front && any && a.p[0].known);
+    a.desk = desk::now(MENU.load(Relaxed));
+    let n = a.desk;
+    match a.p[0].pad {
+        Some(d) if d.id == desk::DESK => {
+            // nobody has a controller any more: the plain game again
+            if a.spare.is_none() && a.p[1].pad.is_none() && a.lost[1].is_none() { a.p[0].pad = None; log("the last controller is gone"); }
+            else { a.p[0].pad = Some(Pad { buttons: n.buttons, was: d.buttons, ..d }); }
+        }
+        d if n.touch && any && front => {
+            // player 1 takes keyboard and mouse; the controller stays ready
+            if let Some(d) = d { a.spare = Some((d.id, !0)); if ps::is(d.id) { ps::feel(d.id, 0.0, ui::COLOR[0]); } else { unsafe { XInputSetState(d.id, &Default::default()); } } }
+            // (the click that woke it up is not meant for a thing: the pointer was somewhere else)
+            a.p[0].pad = Some(Pad { id: desk::DESK, buttons: n.buttons, was: if n.click { n.buttons } else { 0 }, left: [0.0; 2], right: [0.0; 2], lt: 0.0, rt: 0.0 });
+            a.lost[0] = None;
+            log("player 1 uses keyboard and mouse");
+        }
+        _ => {}
+    }
     // the PlayStation ones first: Steam may show one of them a second time as an Xbox controller
     for id in (ps::FIRST..ps::FIRST + 4).chain(0..4u32) {
         let real = id >= ps::FIRST;
         let owner = a.p.iter().position(|p| p.pad.is_some_and(|d| d.id == id));
-        if !real && owner.is_none() && !a.taken[id as usize] && !look { continue }
+        let spare = a.spare.filter(|s| s.0 == id);
+        if !real && owner.is_none() && spare.is_none() && !a.taken[id as usize] && !look { continue }
         let mut s = XINPUT_STATE::default();
         let ok = if real { ps::state(id).map(|g| if front { s.Gamepad = g; }).is_some() } else { unsafe { XInputGetState(id, &mut s) == 0 } };
         a.taken[id as usize] = ok;
         // another program is in front: what the controllers do is not for the game
         let g = if front { s.Gamepad } else { Default::default() };
+        if let Some((_, was)) = spare {
+            if !ok { a.spare = None; continue }
+            let (new, b) = (g.wButtons.0 & !was, g.wButtons.0);
+            let d = Pad { id, buttons: b, was: b, left: stick(g.sThumbLX, g.sThumbLY), right: stick(g.sThumbRX, g.sThumbRY), lt: g.bLeftTrigger as f32 / 255.0, rt: g.bRightTrigger as f32 / 255.0 };
+            // held since it belonged to somebody: first it has to be let go
+            let still = b == 0 && d.lt < 0.2 && d.rt < 0.2 && d.left == [0.0; 2] && d.right == [0.0; 2];
+            if was == !0 { if still { a.spare = Some((id, 0)); } continue }
+            a.spare = Some((id, b));
+            if new & XINPUT_GAMEPAD_START.0 != 0 && a.p[1].pad.is_none() {
+                // player 1 plays at the keyboard, so whoever presses this is player 2
+                (a.p[1].pad, a.two, a.lost[1], a.p[1].at, a.spare) = (Some(d), true, None, [0.5, 0.5], None);
+                log(&format!("player 2 joined with controller {id}, player 1 has keyboard and mouse"));
+            } else if new != 0 || d.lt > 0.4 || d.rt > 0.4 || d.left.iter().chain(&d.right).any(|v| v.abs() > 0.08) {
+                (a.p[0].pad, a.spare) = (Some(d), None);
+                log(&format!("player 1 uses controller {id}"));
+            }
+            continue
+        }
         if let Some(o) = owner {
             if !ok { log(&format!("player {} lost the controller", o + 1)); a.p[o].pad = None; a.lost[o] = Some(now); if a.p.iter().all(|p| p.pad.is_none()) { HALT.store(true, Relaxed); } continue }
             let was = a.p[o].pad.unwrap().buttons;
@@ -346,7 +417,8 @@ fn pads(a: &mut All, now: Instant) {
             if !real && a.double[id as usize] { continue }
             a.joined = Some(now);
             // the first controller begins with A or the pause button, a second one joins with the pause button
-            if let Some(o) = a.p.iter().position(|p| p.pad.is_none()) {
+            let free = a.p.iter().position(|p| p.pad.is_none()).or((a.p[0].pad.is_some_and(|d| d.id == desk::DESK) && a.spare.is_none()).then_some(0));
+            if let Some(o) = free {
                 log(&format!("player {} joined with controller {id}", o + 1));
                 a.p[o].pad = Some(Pad { id, buttons: g.wButtons.0, was: g.wButtons.0, left: [0.0; 2], right: [0.0; 2], lt: 0.0, rt: 0.0 });
                 a.lost[o] = None;
@@ -373,11 +445,12 @@ fn hear(i: usize, t: &mut Talk) {
             t.at = last.filter(|_| t.model.menu.as_ref().is_some_and(|m| m.by.is_none())).and_then(|l| t.model.menu.as_ref()?.rows.iter().position(|r| r.label == l && r.off.is_empty())).unwrap_or(0);
             t.title = title;
             t.calm = false;
+            t.top = t.at.saturating_sub(4);
         }
     }
 }
 /// Talks with the script for one player; true while a menu is open (the stick then moves in the menu).
-fn say(i: usize, p: &Player, t: &mut Talk, two: bool, now: Instant) -> bool {
+fn say(i: usize, p: &Player, t: &mut Talk, two: bool, now: Instant, dk: Option<desk::Now>) -> bool {
     let rows = t.model.menu.as_ref().map_or(0, |m| m.rows.len());
     let open = t.model.menu.is_some();
     if let Some(d) = p.pad {
@@ -386,6 +459,32 @@ fn say(i: usize, p: &Player, t: &mut Talk, two: bool, now: Instant) -> bool {
         let mut go = |s: String| new.push(s);
         if open {
             let round = t.model.menu.as_ref().is_some_and(|m| m.wheel);
+            // the mouse: what it points at is marked, a click chooses it, and a click beside it all closes
+            let (mut choose, mut away) = (p.pressed(XINPUT_GAMEPAD_A), false);
+            if let Some(n) = dk {
+                let moved = n.mv != [0.0; 2];
+                choose = n.enter;
+                if round && rows > 0 {
+                    let wide = 1080.0 * LENS.lock().unwrap()[1] * if two { 0.5 } else { 1.0 };
+                    let (x, y) = ((p.at[0] - 0.5) * wide, (0.5 - p.at[1]) * 1080.0);
+                    let far = (x * x + y * y).sqrt();
+                    if far > 60.0 && far < 300.0 && (moved || n.click) { t.at = (x.atan2(y).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU * rows as f32).round() as usize % rows; }
+                    if n.click { if far > 300.0 { away = true } else { choose = true } }
+                    if n.wheel != 0.0 { t.at = (t.at as i32 - n.wheel.signum() as i32).rem_euclid(rows as i32) as usize; }
+                } else if rows > 0 {
+                    let last = rows.saturating_sub(9);
+                    if n.wheel != 0.0 { t.top = (t.top as i32 - n.wheel.round() as i32).clamp(0, last as i32) as usize; t.at = t.at.clamp(t.top, (t.top + 8).min(rows - 1)); }
+                    let g = ui::HIT.lock().unwrap();
+                    let g = &g[i];
+                    let title = t.model.menu.as_ref().map_or("", |m| &m.title);
+                    if g.title == title && g.n == rows {
+                        let inside = |r: &[f32; 4]| p.at[0] >= r[0] && p.at[0] < r[2] && p.at[1] >= r[1] && p.at[1] < r[3];
+                        let on = g.rows.iter().find(|r| inside(&r.1)).map(|r| r.0);
+                        if let (Some(k), true) = (on, moved || n.click) { t.at = k; }
+                        if n.click { choose = on.is_some(); away = !inside(&g.card); }
+                    }
+                }
+            }
             if round && rows > 0 {
                 // the stick points at a choice
                 let [x, y] = d.left;
@@ -403,12 +502,12 @@ fn say(i: usize, p: &Player, t: &mut Talk, two: bool, now: Instant) -> bool {
                 Some((h, at, fast)) if h == y => { let w = if fast { 0.075 } else { 0.32 }; if (now - at).as_secs_f32() > w { t.held = Some((y, now, true)); true } else { false } }
                 _ => { t.held = Some((y, now, false)); true }
             };
-            if step && rows > 0 { t.at = (t.at as i32 + y).rem_euclid(rows as i32) as usize; t.buzz.0 = 0.13; }
+            if step && rows > 0 { t.at = (t.at as i32 + y).rem_euclid(rows as i32) as usize; t.buzz.0 = 0.13; if t.at < t.top || t.at > t.top + 8 { t.top = t.at.saturating_sub(4).min(rows.saturating_sub(9)); } }
             if rows > 9 { for (b, by) in [(XINPUT_GAMEPAD_LEFT_SHOULDER, -8), (XINPUT_GAMEPAD_RIGHT_SHOULDER, 8)] { if p.pressed(b) { t.at = (t.at as i32 + by).clamp(0, rows as i32 - 1) as usize; } } }
             let row = t.model.menu.as_ref().and_then(|m| m.rows.get(t.at)).cloned();
             if let Some(r) = row {
                 let deeper = r.inside > 0 && p.pressed(XINPUT_GAMEPAD_DPAD_RIGHT);
-                if (p.pressed(XINPUT_GAMEPAD_A) || deeper) && r.off.is_empty() {
+                if (choose || deeper) && r.off.is_empty() {
                     t.chose.retain(|c| c.0 != t.title);
                     t.chose.push((t.title.clone(), r.label.clone()));
                     if t.chose.len() > 60 { t.chose.remove(0); }
@@ -419,7 +518,7 @@ fn say(i: usize, p: &Player, t: &mut Talk, two: bool, now: Instant) -> bool {
                     go(format!("pick\t{}", r.id));
                 }
             }
-            if p.pressed(XINPUT_GAMEPAD_B) || !round && p.pressed(XINPUT_GAMEPAD_DPAD_LEFT) { go("back".into()); }
+            if away || p.pressed(XINPUT_GAMEPAD_B) || !round && p.pressed(XINPUT_GAMEPAD_DPAD_LEFT) { go("back".into()); }
             t.down = [None; 2];
         } else {
             t.held = None;
@@ -443,6 +542,7 @@ fn say(i: usize, p: &Player, t: &mut Talk, two: bool, now: Instant) -> bool {
                     else if (now - s).as_secs_f32() > 0.4 { go(say(long)); t.down[k] = None; t.buzz.0 = 0.6; }
                 }
             }
+            if let Some(n) = dk { if let Some(s) = n.speed { go(format!("speed\t={s}")); } if n.stop { go("stop".into()); } }
             if p.pressed(XINPUT_GAMEPAD_X) { go("quick".into()); t.coming = Some(now); }
             if p.pressed(XINPUT_GAMEPAD_Y) { go("wheel".into()); t.coming = Some(now); }
             if p.pressed(XINPUT_GAMEPAD_LEFT_SHOULDER) { go("next\t-1".into()); }
@@ -461,7 +561,7 @@ fn say(i: usize, p: &Player, t: &mut Talk, two: bool, now: Instant) -> bool {
     if let Some(d) = p.pad {
         if (t.buzz.0 - t.buzz.1).abs() > 0.02 {
             let v = XINPUT_VIBRATION { wLeftMotorSpeed: 0, wRightMotorSpeed: (t.buzz.0 * 65535.0) as u16 };
-            if d.id >= ps::FIRST { ps::feel(d.id, t.buzz.0, ui::COLOR[i]); } else { unsafe { XInputSetState(d.id, &v); } }
+            if d.id == desk::DESK {} else if ps::is(d.id) { ps::feel(d.id, t.buzz.0, ui::COLOR[i]); } else { unsafe { XInputSetState(d.id, &v); } }
             t.buzz.1 = t.buzz.0;
         } else if t.buzz.0 > 0.0 { t.buzz.0 = if t.buzz.0 > 0.1 { t.buzz.0 - 0.06 } else { 0.0 }; }
     }
@@ -496,10 +596,15 @@ pub unsafe fn paint(chain: &windows::Win32::Graphics::Dxgi::IDXGISwapChain, cams
             if a.p[i].pad.is_none() || !a.p[i].known { t[i].since = None; } else if t[i].since.is_none() { t[i].since = Some(Instant::now()); }
             m.help = m.menu.is_none() && t[i].since.is_some_and(|s| s.elapsed().as_secs() < 20);
             if owner < 2 { m = ui::Model { keys: match CLOSE.lock().unwrap().0.as_str() { "F1" => 3, /* the script is silent: a place loads, or a Sim is being made */ "M" if !link::fresh() => 6, _ if !link::fresh() => 5, "M" => 4, "" => 2, _ => 1 }, modal: t[0].model.modal, ..Default::default() }; }
-            m.ps = a.p[who].pad.is_some_and(|d| d.id >= ps::FIRST);
+            // (the menu in the middle shows the buttons of the one who opened it, in both halves)
+            let theirs = a.p[pause.unwrap_or(who)].pad;
+            m.ps = theirs.is_some_and(|d| ps::is(d.id));
+            m.desk = theirs.is_some_and(|d| d.id == desk::DESK);
+            m.top = t[pause.unwrap_or(who)].top;
+            let desk = a.p[i].pad.is_some_and(|d| d.id == desk::DESK);
             m.call = if i == 1 && a.p[1].pad.is_none() { 2 } else if i == 0 && a.waiting && !two { 1 } else { 0 };
             if t[i].shown.as_ref() != Some(&m) || t[i].size != (each, h) { ui::want(i, who, &m, each, h); t[i].shown = Some(m); t[i].size = (each, h); }
-            paint::Half { x: (each * i as u32) as f32, w: each as f32, at: a.p[i].at, on: owner > 1 && pause.is_none() && a.p[i].pad.is_some() && t[i].model.menu.is_none() && hot[i as usize].is_none(), cam: cams[i] }
+            paint::Half { x: (each * i as u32) as f32, w: each as f32, at: a.p[i].at, on: owner > 1 && pause.is_none_or(|q| desk && q == i) && a.p[i].pad.is_some() && t[i].model.menu.as_ref().is_none_or(|m| desk && !m.wheel) && hot[i as usize].is_none(), cam: cams[i] }
         }).collect();
         let s = link::who(1);
         (halves, (two && s.here).then(|| { let g = a.head; [g[0], g[1] + 0.30 + (time * 1.8).sin() * 0.025, g[2]] }))

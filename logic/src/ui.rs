@@ -41,6 +41,8 @@ pub struct Model { pub name: String, pub mood: String, pub needs: [i32; 6], pub 
     pub call: u8,
     /// holds a PlayStation controller: other signs on the buttons
     pub ps: bool,
+    /// this player has keyboard and mouse; the first row a list shows then (the mouse must not push it along)
+    pub desk: bool, pub top: usize,
     /// how much higher the floor lies that is looked at than the Sim's
     pub lift: f32 }
 impl Model {
@@ -107,7 +109,11 @@ pub fn want(p: usize, who: usize, m: &Model, w: u32, h: u32) {
 }
 pub fn stop() { END.store(true, SeqCst); WAKE.notify_all(); }
 
-struct Pen { d: ID2D1RenderTarget, w: IDWriteFactory, i: IWICImagingFactory, k: f32, ps: bool }
+struct Pen { d: ID2D1RenderTarget, w: IDWriteFactory, i: IWICImagingFactory, k: f32, ps: bool, desk: bool }
+/// Where the rows of a list lie in each half (0..1), for the mouse.
+#[derive(Default)]
+pub struct Hit { pub title: String, pub n: usize, pub card: [f32; 4], pub rows: Vec<(usize, [f32; 4])> }
+pub static HIT: Mutex<[Hit; 2]> = Mutex::new([const { Hit { title: String::new(), n: 0, card: [0.0; 4], rows: vec![] } }; 2]);
 const fn c(r: u32, a: f32) -> D2D1_COLOR_F { D2D1_COLOR_F { r: (r >> 16 & 255) as f32 / 255.0, g: (r >> 8 & 255) as f32 / 255.0, b: (r & 255) as f32 / 255.0, a } }
 const PANEL: D2D1_COLOR_F = c(0x10161c, 0.80);
 const WHITE: D2D1_COLOR_F = c(0xf4f7f8, 1.0);
@@ -147,7 +153,8 @@ impl Pen {
                 if draw { self.button(b, at, y, match *b { "A" => 0x7bd88f, "B" => 0xf0776c, "X" => 0x6fb4ff, _ => 0xf5cf5b })?; }
                 at += 28.0;
             } else {
-                let b = match (*b, self.ps) { ("LB RB", true) => "L1 R1", ("LT RT", true) => "L2 R2", ("View", true) => "Create", ("=", _) => "\u{E700}", (b, _) => b };
+                let b = if self.desk { match *b { "LB RB" => "Space", "LT RT" => "Wheel", "View" => "Tab", "=" => "P", b => b } } else { *b };
+                let b = match (b, self.ps) { ("LB RB", true) => "L1 R1", ("LT RT", true) => "L2 R2", ("View", true) => "Create", ("=", _) => "\u{E700}", (b, _) => b };
                 let menu = b == "\u{E700}";
                 let l = if menu { 12.0 } else { self.width(&self.layout(b, 12.5, true, 90.0, 1.0)?)? };
                 if draw {
@@ -208,6 +215,18 @@ impl Pen {
     /// a round button with its letter
     unsafe fn button(&self, b: &str, x: f32, y: f32, col: u32) -> Result<()> {
         let (k, r) = (self.k, 11.0);
+        if self.desk {
+            if let "X" | "Y" = b {
+                let t = if b == "X" { "Q" } else { "E" };
+                self.block(x, y, r * 2.0, r * 2.0, 6.0, c(0xf4f7f8, 0.95))?;
+                let w = self.width(&self.layout(t, 13.0, true, 40.0, 1.0)?)?;
+                return self.text(t, x + r - w / 2.0, y + 2.0, 40.0, 13.0, true, c(0x10161c, 1.0)).map(|_| ());
+            }
+            // a mouse with the button that is meant
+            self.block(x + 3.0, y, 16.0, 22.0, 8.0, c(0xf4f7f8, 0.95))?;
+            self.block(if b == "A" { x + 5.0 } else { x + 11.5 }, y + 2.0, 5.5, 8.0, 2.5, c(col, 1.0))?;
+            return self.block(x + 10.5, y + 2.0, 1.0, 8.0, 0.0, c(0x10161c, 0.5))
+        }
         if self.ps {
             // the four shapes, in their usual places: A is the cross, B the circle, X the square, Y the triangle
             self.block(x, y, r * 2.0, r * 2.0, r, c(0x2a3138, 1.0))?;
@@ -237,6 +256,9 @@ unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
     if m.keys > 0 {
         // the game's own screen: only whose it is and the way back
         let v: &[(&str, &str)] = match m.keys { 5 => &[("A", "Choose"), ("B", "Back")], 1 | 2 | 4 if m.modal => &[("A", "Choose"), ("B", "Back"), ("View", "Back to your view")], 1 | 4 => &[("A", "Choose"), ("B", "Back to your view")], 3 => &[("A", "Choose, place"), ("B", "Let go"), ("LB RB", "Turn"), ("LT RT", "Zoom"), ("D-pad", "Turn view, floor"), ("View", "Back to your view")], _ => &[("A", "Choose"), ("B", "Close"), ("LT RT", "Zoom"), ("View", "Back to your view")] };
+        // (keyboard and mouse need no explaining there, only the way back)
+        let own_keys: &[(&str, &str)] = match m.keys { 5 => return Ok(()), 4 => &[("Esc", "Back to your view")], 1 if !m.modal => &[("Esc", "Back to your view")], _ => &[("Tab", "Back to your view")] };
+        let v = if m.desk { own_keys } else { v };
         let name = format!("Player {}", who + 1);
         let l = 100.0 + p.hints(v, 0.0, 0.0, false)?;
         // building has its tools at the top; living has its clock at the bottom and talks in the middle of the top
@@ -281,7 +303,7 @@ unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
         if rest.len() > 4 { p.text(&format!("+{}", rest.len() - 4), at + 2.0, yy + 6.0, 40.0, 14.0, true, WHITE)?; }
     }
     if m.help {
-        let v = [("A", "Do, walk"), ("B", "Cancel"), ("X", "Needs"), ("Y", "Menu"), ("LB RB", "Change Sim"), ("D-pad", "Floor, walls")];
+        let v = [("A", "Do, walk"), ("B", "Cancel"), ("X", "Needs"), ("Y", "Menu"), ("LB RB", "Change Sim"), if m.desk { ("W A S D", "Move view") } else { ("D-pad", "Floor, walls") }];
         let l = p.hints(&v, 0.0, 0.0, false)?;
         // right of the needs where there is room, above them where not
         let hx = w - 22.0 - l - 16.0;
@@ -304,8 +326,8 @@ unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
     // the two buttons for it, always in sight: pause at its end, the next speed at the other
     let y = (BAR[0] + BAR[1]) / 2.0;
     for x in [from - 36.0, from + STEP * 4.0 + 6.0] { p.block(x, y - 11.0, 30.0, 22.0, 7.0, c(0x46525b, 1.0))?; }
-    p.sign("\u{E700}", from - 21.0, y, 12.0, WHITE)?;
-    let key = if m.ps { "L3" } else { "LS" };
+    if m.desk { let l = p.width(&p.layout("P", 12.5, true, 40.0, 1.0)?)?; p.text("P", from - 21.0 - l / 2.0, y - 9.0, 40.0, 12.5, true, WHITE)?; } else { p.sign("\u{E700}", from - 21.0, y, 12.0, WHITE)?; }
+    let key = if m.desk { "1-3" } else if m.ps { "L3" } else { "LS" };
     let kw = p.width(&p.layout(key, 12.5, true, 40.0, 1.0)?)?;
     p.text(key, from + STEP * 4.0 + 21.0 - kw / 2.0, y - 9.0, 40.0, 12.5, true, WHITE)?;
     for i in 0..4 {
@@ -344,7 +366,7 @@ unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
         p.block(bx + at, by + 1.0, 24.0, 24.0, 12.0, c(0xf4f7f8, 1.0))?;
         for i in 0..3 { p.block(bx + at + 7.0, by + 7.5 + i as f32 * 4.5, 10.0, 2.0, 1.0, c(0x10161c, 1.0))?; }
     }
-    if let Some(u) = m.menu.as_ref().filter(|u| u.by.is_some()) { pause(p, middle, u, m, w, h)?; }
+    if let Some(u) = m.menu.as_ref().filter(|u| u.by.is_some()) { pause(p, who, middle, u, m, w, h)?; }
     // --- the menu
     if let Some(u) = m.menu.as_ref().filter(|u| u.wheel) { wheel(p, own, u, m, w, h)?; }
     if let Some(u) = m.menu.as_ref().filter(|u| !u.wheel && u.by.is_none()) {
@@ -355,7 +377,7 @@ unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
         let left = if card { 66.0 } else { 24.0 };
         let wide = |s: &str, size: f32, bold: bool| -> Result<f32> { p.width(&p.layout(s, size, bold, 430.0, 1.0)?) };
         let n = u.rows.len().min(SHOW);
-        let from = m.at.saturating_sub(SHOW / 2).min(u.rows.len().saturating_sub(SHOW));
+        let from = if m.desk { m.top } else { m.at.saturating_sub(SHOW / 2) }.min(u.rows.len().saturating_sub(SHOW));
         // only as wide as what it says; all rows count, so it does not jump while scrolling
         let word = if card { u.sub[1].as_str() } else { "Choose" };
         let no = if card { "Close" } else { "Back" };
@@ -375,6 +397,7 @@ unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
         p.text(&u.title, x + 22.0, y + 13.0, mw - 40.0, 19.0, true, WHITE)?;
         if card { if th > 0.0 { p.text(&u.sub[0], x + 22.0, y + 40.0, mw - 40.0, 14.0, false, SOFT)?; } }
         else if ask { p.d.DrawTextLayout(Vector2 { X: (x + 22.0) * p.k, Y: (y + 48.0) * p.k }, &tl, &p.brush(c(0xd5dde1, 1.0))?, D2D1_DRAW_TEXT_OPTIONS_CLIP); }
+        if let (Ok(mut g), true) = (HIT.lock(), who < 2) { g[who] = Hit { title: u.title.clone(), n: u.rows.len(), card: [x / w, y / h, (x + mw) / w, (y + mh) / h], rows: (from..from + n).map(|i| { let yy = y + 46.0 + th + (i - from) as f32 * rh; (i, [x / w, yy / h, (x + mw) / w, (yy + rh) / h]) }).collect() }; }
         for (i, r) in u.rows.iter().enumerate().skip(from).take(n) {
             let yy = y + 46.0 + th + (i - from) as f32 * rh;
             let on = i == m.at;
@@ -418,13 +441,14 @@ unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
     Ok(())
 }
 /// The menu in the middle of the whole screen; with two players each half draws its part of it.
-unsafe fn pause(p: &Pen, middle: f32, u: &Menu, m: &Model, w: f32, h: f32) -> Result<()> {
+unsafe fn pause(p: &Pen, who: usize, middle: f32, u: &Menu, m: &Model, w: f32, h: f32) -> Result<()> {
     let own = c(COLOR[u.by.unwrap_or(0)], 1.0);
     let (mw, rh) = (380.0, 56.0);
     let mh = 70.0 + u.rows.len() as f32 * rh + 58.0;
     let (x, y) = (middle - mw / 2.0, (h - mh) / 2.0);
     p.block(-2.0, -2.0, w + 4.0, h + 4.0, 0.0, c(0x05080a, 0.45))?;
     p.block(x, y, mw, mh, 24.0, c(0x10161c, 0.95))?;
+    if let (Ok(mut g), true) = (HIT.lock(), who < 2) { g[who] = Hit { title: u.title.clone(), n: u.rows.len(), card: [x / w, y / h, (x + mw) / w, (y + mh) / h], rows: (0..u.rows.len()).map(|i| { let yy = y + 66.0 + i as f32 * rh; (i, [x / w, yy / h, (x + mw) / w, (yy + rh) / h]) }).collect() }; }
     let l = p.width(&p.layout(&u.title, 24.0, true, mw, 1.0)?)?;
     p.text(&u.title, middle - l / 2.0, y + 18.0, l + 6.0, 24.0, true, WHITE)?;
     for (i, r) in u.rows.iter().enumerate() {
@@ -495,13 +519,13 @@ unsafe fn work() -> Result<()> {
     let d2: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
     let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
     let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-    let draw = |w: u32, h: u32, k: f32, ps: bool, f: &dyn Fn(&Pen) -> Result<f32>, out: &Mutex<Pixels>| -> Result<()> {
+    let draw = |w: u32, h: u32, k: f32, ps: (bool, bool), f: &dyn Fn(&Pen) -> Result<f32>, out: &Mutex<Pixels>| -> Result<()> {
         let b = wic.CreateBitmap(w, h, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnDemand)?;
         let d = d2.CreateWicBitmapRenderTarget(&b, &D2D1_RENDER_TARGET_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, ..Default::default() })?;
         d.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         d.BeginDraw();
         d.Clear(None);
-        let used = f(&Pen { d: d.clone(), w: dw.clone(), i: wic.clone(), k, ps })?;
+        let used = f(&Pen { d: d.clone(), w: dw.clone(), i: wic.clone(), k, ps: ps.0, desk: ps.1 })?;
         d.EndDraw(None, None)?;
         let mut data = vec![0u8; (w * h * 4) as usize];
         b.CopyPixels(std::ptr::null(), w * 4, &mut data)?;
@@ -524,9 +548,9 @@ unsafe fn work() -> Result<()> {
             let k = h as f32 / 1080.0;
             let was = last[i].as_ref();
             // the name at the pointer changes often and is small; the panels only when something in them changed
-            if was.is_none_or(|l| l.0.hover != m.hover || l.0.menu.is_some() != m.menu.is_some() || l.0.ps != m.ps || l.0.keys != m.keys || l.2 != h) { draw((TAG[0] * k) as u32, (TAG[1] * k) as u32, k, m.ps, &|p| tag(p, &m), &DONE[2 + i])?; }
+            if was.is_none_or(|l| l.0.hover != m.hover || l.0.menu.is_some() != m.menu.is_some() || l.0.ps != m.ps || l.0.desk != m.desk || l.0.keys != m.keys || l.2 != h) { draw((TAG[0] * k) as u32, (TAG[1] * k) as u32, k, (m.ps, m.desk), &|p| tag(p, &m), &DONE[2 + i])?; }
             let same = was.is_some_and(|l| { let mut a = l.0.clone(); a.hover = m.hover.clone(); a == m && l.1 == w && l.2 == h });
-            if !same { draw(w, h, k, m.ps, &|p| panels(p, who, &m, w as f32 / k, h as f32 / k).map(|_| 0.0), &DONE[i])?; }
+            if !same { draw(w, h, k, (m.ps, m.desk), &|p| panels(p, who, &m, w as f32 / k, h as f32 / k).map(|_| 0.0), &DONE[i])?; }
             last[i] = Some((m, w, h));
         }
     }

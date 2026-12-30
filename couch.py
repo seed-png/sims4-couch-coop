@@ -283,9 +283,16 @@ class Couch:
                 if side < 0.32 and -0.15 < y < tall + 0.15: near.append((along - 0.4, side, o))
                 continue
             f = o.footprint_polygon
+            tops = (1.1, 0.8, 0.5, 0.2, 0.05)
+            if q.y - floor[1] > 0.7 and o.parent is None:
+                # on a wall or the ceiling: the game hides it with the walls, so high ones must not lie before the floor
+                flags = self.hung(o)
+                if flags & 11 and not flags & 256:
+                    if q.y - floor[1] > 1.7: continue
+                    tops = (0.4, 0.2, 0.05)
             if f:
                 # does the line go through the block over the footprint? try a few heights, highest first
-                for h in (1.1, 0.8, 0.5, 0.2, 0.05):
+                for h in tops:
                     t = (q.y + h - a[1]) / d[1]
                     if f.contains(sims4.math.Vector3(a[0] + d[0] * t, 0, a[2] + d[2] * t)): near.append((t, 0.0, o)); break
             elif side < 0.28 and -0.12 < y < 0.45: near.append((along - 0.6, side, o))
@@ -295,6 +302,11 @@ class Couch:
         for n in near[:8]:
             if self.usable(n[2]): return n[2], floor
         return None, floor
+    def hung(self, o):
+        try:
+            import build_buy
+            return int(build_buy.get_object_placement_flags(o.definition.id))
+        except Exception: return 0
     def usable(self, o):
         if o.is_sim: return True
         if 'object_rug' in type(o).__name__: return False        # a rug is floor

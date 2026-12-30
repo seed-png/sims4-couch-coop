@@ -2,9 +2,9 @@
 
 ![The Sims 4 Couch Co-op: split screen with two controllers on one PC](docs/cover.jpg)
 
-Split-screen for two players on one PC, in one running game, each with their own controller and their own Sim.
+Split-screen for two players on one PC, in one running game, each with their own Sim. Player 1 uses a controller or keyboard and mouse, player 2 uses a controller.
 
-**Tested on** one PC (Ryzen 7 7800X3D, Radeon RX 7900 GRE, 32 GB RAM) with the Steam version of The Sims 4, 1.130.87.1020, at 2560x1440. It has been played with real controllers on a TV; the menus that are new in 0.2.0 were tested in the game with simulated controllers. Tell us how it goes for you.
+**Tested on** one PC (Ryzen 7 7800X3D, Radeon RX 7900 GRE, 32 GB RAM) with the Steam version of The Sims 4, 1.130.87.1020, at 2560x1440. It has been played with real controllers on a TV; the menus from 0.2.0 and keyboard and mouse from 0.3.0 were tested in the game with simulated input. Tell us how it goes for you.
 
 ![Two players in one house](docs/split.jpg)
 
@@ -18,6 +18,7 @@ Split-screen for two players on one PC, in one running game, each with their own
 
 - Left half for player 1, right half for player 2. Each half has its own camera, follows its own Sim and shows the floor that Sim is on.
 - Point and click with the left stick, as you would with a mouse.
+- Player 1 can swap between controller and keyboard and mouse at any time. What you touch is what counts, and the button hints change with it.
 - Each player sees their Sim's needs, mood and action queue, and gets their own menus and questions from the game.
 - Inventory, skills, career, relationships, aspiration, traits and phone open in your own half while the game keeps running. Use an item, or call or invite somebody, right from there.
 - Build and buy, the travel map and the game's full pages use the whole screen. Only the controller of the player who asked works in them, and the game waits meanwhile.
@@ -28,7 +29,7 @@ Split-screen for two players on one PC, in one running game, each with their own
 ## What you need
 
 - The Sims 4 on Windows, bought and installed normally, and up to date
-- Two controllers for two players: Xbox or PlayStation. Keyboard and mouse for player 1 is not possible yet
+- One controller, Xbox or PlayStation, if player 1 uses keyboard and mouse; two if you both want one
 - A household with at least two Sims
 
 ## Setup
@@ -39,6 +40,7 @@ Split-screen for two players on one PC, in one running game, each with their own
 4. Copy the two files `dxgi.dll` and `couchcoop.dll` into that folder. If there already is a `dxgi.dll`, stop: another add-on uses that name. If it's ReShade, see [With ReShade](#with-reshade).
 5. Start the game as usual. In Game Options > Graphics, set Display Type to **Windowed Fullscreen**.
 6. Connect the controllers and load your household. **Player 1 presses Menu (≡)**, then **player 2 presses Menu (≡)**. On PlayStation controllers that is Options.
+   With only one controller: press Menu (≡) on it, move the mouse, and then player 2 presses Menu (≡) on the same controller.
 
 You don't have to turn on script mods, and nothing goes into the Mods folder.
 
@@ -90,6 +92,30 @@ The signs on the screen change to the PlayStation ones by themselves.
 In a wheel, point with the left stick or step with the D-pad. A picks, B closes.
 
 Player 2 leaves with the last entry of the main wheel. A player whose controller is gone for 25 seconds leaves too, and the other one gets the whole screen.
+
+### Keyboard and mouse (player 1)
+
+![Player 1 with the mouse on the left, player 2 with a controller on the right](docs/keyboard.jpg)
+
+| Key or button | What it does |
+|---|---|
+| Mouse | Pointer, in your half |
+| Left click | Do something with what you point at, or walk there |
+| Right click | Cancel the last thing in the queue, or go back in a menu. Held: stop everything |
+| Hold right or middle button and move | Turn the view |
+| Wheel | Zoom, or scroll in a list |
+| W A S D or arrow keys | Move the view |
+| Enter | View back to your Sim |
+| E | Main wheel |
+| Q | Needs |
+| Space | Change Sim |
+| Page Up, Page Down | Look at another floor |
+| Home, End | Walls up, walls down |
+| P | Pause |
+| 1, 2, 3 | Speed |
+| Tab or Esc | Pause menu |
+
+In build and buy, on the map and in the game's full pages, keyboard and mouse work as always. Tab goes back to the split screen; on the map and in full pages Esc does too.
 
 ### In the game's own screens (build and buy, map, and so on)
 
