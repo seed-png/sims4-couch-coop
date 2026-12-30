@@ -8,6 +8,7 @@ mod mouse;
 mod paint;
 mod play;
 mod ps;
+mod thumb;
 mod ui;
 mod py;
 mod spot;

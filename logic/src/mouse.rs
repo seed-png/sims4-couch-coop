@@ -1,11 +1,12 @@
 //! The game's own screens (main menu, map, making a Sim, building) with a controller: it moves the mouse.
 //! Left stick = pointer, A = click (hold to drag), X = other click, B = Esc, right stick = move the view,
+//! D-pad = turn the view, floors,
 //! triggers = closer / further, LB / RB = turn.
 use crate::play::Player;
 use std::sync::Mutex;
 use windows::Win32::UI::{Input::{KeyboardAndMouse::*, XboxController::*}, WindowsAndMessaging::*};
-struct Held { left: bool, right: bool, keys: [bool; 7], rest: [f32; 2], wheel: f32, was: bool, wait: bool }
-static HELD: Mutex<Held> = Mutex::new(Held { left: false, right: false, keys: [false; 7], rest: [0.0; 2], wheel: 0.0, was: false, wait: false });
+struct Held { left: bool, right: bool, keys: [bool; 9], rest: [f32; 2], wheel: f32, was: bool, wait: bool, orbit: Option<[i32; 2]> }
+static HELD: Mutex<Held> = Mutex::new(Held { left: false, right: false, keys: [false; 9], rest: [0.0; 2], wheel: 0.0, was: false, wait: false, orbit: None });
 /// Marks what we send ourselves.
 const OURS: usize = 0x434f5543;
 /// Steam turns the buttons of PlayStation controllers into keys (Options and circle are Esc, L1 is 4...), which would come
@@ -85,7 +86,8 @@ fn area() -> [i32; 4] {
         if ok && r.right > r.left && r.bottom > r.top { [r.left, r.top, r.right - r.left, r.bottom - r.top] } else { [0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)] }
     }
 }
-pub fn every(on: bool, owner: usize, begin: [f32; 2], esc: bool, p: &[Player; 2], dt: f32) {
+/// `scene`: the game shows the place itself, so the view can be turned (with its own way: Ctrl, the middle button and a move; without Ctrl it slides).
+pub fn every(on: bool, owner: usize, begin: [f32; 2], esc: bool, scene: bool, p: &[Player; 2], dt: f32) {
     let mut h = HELD.lock().unwrap();
     unsafe {
         // never into another program
@@ -103,12 +105,41 @@ pub fn every(on: bool, owner: usize, begin: [f32; 2], esc: bool, p: &[Player; 2]
         let (a, x) = (has(XINPUT_GAMEPAD_A), has(XINPUT_GAMEPAD_X));
         if a != h.left { mouse(if a { MOUSEEVENTF_LEFTDOWN } else { MOUSEEVENTF_LEFTUP }, 0, 0, 0); h.left = a; }
         if x != h.right { mouse(if x { MOUSEEVENTF_RIGHTDOWN } else { MOUSEEVENTF_RIGHTUP }, 0, 0, 0); h.right = x; }
-        let keys = [(VK_W, r[1] > 0.25), (VK_S, r[1] < -0.25), (VK_A, r[0] < -0.25), (VK_D, r[0] > 0.25), (VK_OEM_COMMA, has(XINPUT_GAMEPAD_LEFT_SHOULDER)), (VK_OEM_PERIOD, has(XINPUT_GAMEPAD_RIGHT_SHOULDER)), (VK_ESCAPE, esc && has(XINPUT_GAMEPAD_B))];
-        for (i, (k, d)) in keys.into_iter().enumerate() { if d != h.keys[i] { key(k, d); h.keys[i] = d; } }
+        // the right stick gets around the lot, the D-pad turns
+        let cross = |m: XINPUT_GAMEPAD_BUTTON_FLAGS, p: XINPUT_GAMEPAD_BUTTON_FLAGS| (has(p) as i32 - has(m) as i32) as f32;
+        let s = r;
+        let r = [0.7 * cross(XINPUT_GAMEPAD_DPAD_LEFT, XINPUT_GAMEPAD_DPAD_RIGHT), 0.0];
+        let turns = on && scene && !a && !x && r != [0.0; 2];
+        let keys = [(VK_W, s[1] > 0.25), (VK_S, s[1] < -0.25), (VK_A, s[0] < -0.25), (VK_D, s[0] > 0.25), (VK_OEM_COMMA, has(XINPUT_GAMEPAD_LEFT_SHOULDER)), (VK_OEM_PERIOD, has(XINPUT_GAMEPAD_RIGHT_SHOULDER)), (VK_ESCAPE, esc && has(XINPUT_GAMEPAD_B)), (VK_PRIOR, scene && has(XINPUT_GAMEPAD_DPAD_UP)), (VK_NEXT, scene && has(XINPUT_GAMEPAD_DPAD_DOWN))];
+        // no other key while Ctrl is held for turning: with Ctrl they mean something else
+        let alone = turns || h.orbit.is_some();
+        for (i, (k, d)) in keys.into_iter().enumerate() { let d = d && !alone; if d != h.keys[i] { key(k, d); h.keys[i] = d; } }
         // begins at what was opened, or in the middle: at the edge the game would slide the view away
         let joined = p.iter().any(|p| p.pad.is_some());
         if on && !h.was && joined { let g = area(); let _ = SetCursorPos(g[0] + (g[2] as f32 * begin[0]) as i32, g[1] + (g[3] as f32 * begin[1]) as i32); }
         h.was = on && joined;
+        // turning begins in the middle, so there is way to all sides; afterwards the pointer is where it was
+        if let (Some(q), false) = (h.orbit, turns) { mouse(MOUSEEVENTF_MIDDLEUP, 0, 0, 0); key(VK_CONTROL, false); if on { let _ = SetCursorPos(q[0], q[1]); } h.orbit = None; h.rest = [0.0; 2]; }
+        if turns {
+            let g = area();
+            let middle = [g[0] + g[2] / 2, g[1] + g[3] / 2];
+            let mut q = windows::Win32::Foundation::POINT::default();
+            if GetCursorPos(&mut q).is_err() { return }
+            let far = (q.x - middle[0]).abs() > g[2] * 2 / 5 || (q.y - middle[1]).abs() > g[3] * 2 / 5;
+            if h.orbit.is_none() || far {
+                if h.orbit.is_some() { mouse(MOUSEEVENTF_MIDDLEUP, 0, 0, 0); } else { key(VK_CONTROL, true); h.orbit = Some([q.x, q.y]); h.rest = [0.0; 2]; }
+                let _ = SetCursorPos(middle[0], middle[1]);
+                mouse(MOUSEEVENTF_MOVE, 0, 0, 0);
+                mouse(MOUSEEVENTF_MIDDLEDOWN, 0, 0, 0);
+                return
+            }
+            let k = g[3] as f32 * 0.8 * dt;
+            let (mx, my) = (h.rest[0] + r[0] * k, h.rest[1] - r[1] * k);
+            let (ix, iy) = (mx.trunc(), my.trunc());
+            h.rest = [mx - ix, my - iy];
+            if ix != 0.0 || iy != 0.0 { let _ = SetCursorPos(q.x + ix as i32, q.y + iy as i32); mouse(MOUSEEVENTF_MOVE, 0, 0, 0); }
+            return
+        }
         if !on { return }
         let g = area();
         let tall = g[3] as f32;
@@ -127,7 +158,7 @@ pub fn every(on: bool, owner: usize, begin: [f32; 2], esc: bool, p: &[Player; 2]
 }
 /// Presses one of the game's own keys after a while, when the game is still in front.
 pub fn press(k: &str, after: u64) {
-    let v = match k { "ESC" => VK_ESCAPE, "F1" => VK_F1, "F2" => VK_F2, k => VIRTUAL_KEY(k.as_bytes()[0] as u16) };
+    let v = match k { "ESC" => VK_ESCAPE, "F1" => VK_F1, "HOME" => VK_HOME, "END" => VK_END, "F2" => VK_F2, k => VIRTUAL_KEY(k.as_bytes()[0] as u16) };
     std::thread::spawn(move || unsafe {
         std::thread::sleep(std::time::Duration::from_millis(after));
         if !front() { return }
@@ -151,19 +182,30 @@ fn size() -> f32 {
 }
 /// The travel map has no key to close it, only the cross behind "Traveling with: (family)" at the top. The words are
 /// about as wide as they have letters, so the clicks go along that spot; beside the cross there is nothing to press.
+/// While the map slides in it takes no click: then once more, until it is gone.
 pub fn shut_map(letters: i32) {
-    std::thread::spawn(move || unsafe {
-        let k = size();
-        for i in [0, -8, 8, -16, 16, 24] {
-            if !front() { return }
-            let g = area();
-            let _ = SetCursorPos(g[0] + g[2] / 2 + ((117 + (letters - 3) * 6 + i) as f32 * k) as i32, g[1] + (22.0 * k) as i32);
-            mouse(MOUSEEVENTF_MOVE, 0, 0, 0);
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0);
-            std::thread::sleep(std::time::Duration::from_millis(30));
-            mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0);
+    use std::sync::atomic::{AtomicBool, Ordering::*};
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if BUSY.swap(true, SeqCst) { return }
+    std::thread::spawn(move || {
+        let open = || front() && crate::play::FLAT.load(Relaxed);
+        for _ in 0..5 {
+            for i in [0, -8, 8, -16, 16, 24] {
+                if !open() { break }
+                let (g, k) = (area(), size());
+                unsafe {
+                    let _ = SetCursorPos(g[0] + g[2] / 2 + ((117 + (letters - 3) * 6 + i) as f32 * k) as i32, g[1] + (22.0 * k) as i32);
+                    mouse(MOUSEEVENTF_MOVE, 0, 0, 0);
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0);
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                    mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(900));
+            if !open() { break }
         }
+        BUSY.store(false, SeqCst);
     });
 }
 /// Walls down, so both players see into the house: all the way up first, as the game only knows "one step".
@@ -177,12 +219,12 @@ pub fn walls() {
         }
     });
 }
-/// With the split on, the PC's own pointer lies over the game's (hidden) money display. In the middle of the screen it would
+/// With our own views on (split or whole), the PC's own pointer lies over the game's (hidden) money display. In the middle of the screen it would
 /// touch another thing in every picture, as the cameras take turns, and the game gets slower and slower from that.
-pub fn park(split: bool, dt: f32) {
+pub fn park(ours: bool, dt: f32) {
     static REST: std::sync::Mutex<([i32; 2], f32)> = std::sync::Mutex::new(([-1, -1], 9.0));
     let mut r = REST.lock().unwrap();
-    if !split { r.1 = 9.0; return }
+    if !ours { r.1 = 9.0; return }
     unsafe {
         let mut p = windows::Win32::Foundation::POINT::default();
         if GetCursorPos(&mut p).is_err() || !front() { return }
