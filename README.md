@@ -1,6 +1,6 @@
 # The Sims 4 Couch Co-op
 
-![The Sims 4 Couch Co-op: split screen with two controllers on one PC](docs/cover.jpg)
+![The Sims 4 Couch Co-op: split screen for two players on one PC](docs/cover.jpg)
 
 Split-screen for two players on one PC, in one running game, each with their own Sim. Player 1 uses a controller or keyboard and mouse, player 2 uses a controller.
 
