@@ -4,7 +4,7 @@
 
 Split-screen for two players on one PC, in one running game, each with their own controller and their own Sim.
 
-**Status: early test version.** It was tested on one PC (Ryzen 7 7800X3D, Radeon RX 7900 GRE, 32 GB RAM) with the Steam version of The Sims 4, 1.130.87.1020, at 2560x1440. It has been played with real controllers on a TV; the menus that are new in 0.2.0 were tested in the game with simulated controllers. Tell us how it goes for you.
+**Tested on** one PC (Ryzen 7 7800X3D, Radeon RX 7900 GRE, 32 GB RAM) with the Steam version of The Sims 4, 1.130.87.1020, at 2560x1440. It has been played with real controllers on a TV; the menus that are new in 0.2.0 were tested in the game with simulated controllers. Tell us how it goes for you.
 
 ![Two players in one house](docs/split.jpg)
 
