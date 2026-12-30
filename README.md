@@ -21,6 +21,7 @@ Split-screen for two players on one PC, in one running game, each with their own
 - Player 1 can swap between controller and keyboard and mouse at any time. What you touch is what counts, and the button hints change with it.
 - Each player sees their Sim's needs, mood and action queue, and gets their own menus and questions from the game.
 - Inventory, skills, career, relationships, aspiration, Simology, social groups, owned businesses and phone open in your own half while the game keeps running. Use an item, call or invite somebody, start a gathering, or open and close your business right from there.
+- Social groups (needs Get Together) and owned business (needs Get to Work, Dine Out, Cats & Dogs, For Rent or Businesses & Hobbies) are only in the wheel if you have a pack for them.
 - Build and buy, the travel map and the game's full pages use the whole screen. Only the controller of the player who asked works in them, and the game waits meanwhile.
 - Look at another floor or change the walls without pausing.
 - Two players can never have the same Sim. If your Sim leaves for work, they stay yours: plan what they do when they are back, or switch to a Sim who is free.

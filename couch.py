@@ -548,11 +548,19 @@ class Couch:
         g = services.game_clock_service()
         if g.clock_speed == S.PAUSED: g.set_clock_speed(speed, source=W.GAMEPLAY)
     CARDS = ('aims', 'skills', 'bag', 'simology', 'people', 'career', 'groups', 'group', 'business')
+    # any one of these packs is enough: Get Together; Get to Work, Dine Out, Cats & Dogs, For Rent, Businesses & Hobbies
+    PACKS = {'groups': ('EP02',), 'business': ('EP01', 'GP03', 'EP04', 'EP15', 'EP18')}
+    def owns(self, what):
+        """whether the game has a pack that brings this; when it can't be told, the entry stays"""
+        try:
+            from sims4.common import Pack, is_available_pack
+            return any(is_available_pack(getattr(Pack, k)) for k in self.PACKS[what])
+        except Exception: return True
     def wheel(self, p):
         """everything the game has screens for; the letters are the game's own keys"""
         i = self.info(p)
         rows = [['Inventory', 'bag'], ['Skills', 'skills'], ['Career', 'career'], ['Relationships', 'people'], ['Aspiration', 'aims'], ['Simology', 'simology'],
-                ['Social groups', 'groups'], ['Owned business', 'business'],
+                ] + [r for r in (['Social groups', 'groups'], ['Owned business', 'business']) if self.owns(r[1])] + [
                 ['Phone', 'phone'], ['Map', 'kM'], ['Build and buy', 'kF2']] + ([['Leave the game', 'leave']] if p == 1 else [])
         self.round(p, i.first_name if i else '', rows)
     def goals(self, i):
