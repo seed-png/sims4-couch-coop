@@ -6,7 +6,7 @@ use windows::core::{s, w};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 /// Starts the script part once the game's own scripts are there; again after this part was replaced.
 fn boot(n: usize) {
-    if n % 90 != 0 { return }
+    if n % 90 != 0 || !ready() { return }
     static STAMP: AtomicU32 = AtomicU32::new(0);
     if STAMP.load(Relaxed) == 0 { STAMP.store(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_millis() as u32 | 1), Relaxed); }
     let me = STAMP.load(Relaxed);
@@ -18,10 +18,23 @@ fn boot(n: usize) {
 pub unsafe fn every(n: usize) {
     boot(n);
     if !cfg!(feature = "dev") || n % 10 != 0 || BUSY.load(Relaxed) { return }
+    if !ready() { return }
     let p = dir().join("run.py");
     let Ok(code) = std::fs::read_to_string(&p) else { return };
     let _ = std::fs::remove_file(&p);
     python(code, "ran");
+}
+/// The game's Python has started, and not just now. Asking for its lock any earlier crashes the game: there is no interpreter yet
+/// that a new thread could belong to. How many pictures the game shows before that differs from start to start.
+fn ready() -> bool {
+    static SINCE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let up = unsafe {
+        GetModuleHandleW(w!("python37_x64.dll")).ok().and_then(|m| GetProcAddress(m, s!("Py_IsInitialized")))
+            .is_some_and(|f| std::mem::transmute::<_, unsafe extern "C" fn() -> c_int>(f)() != 0)
+    };
+    let mut since = SINCE.lock().unwrap();
+    if !up { *since = None; return false }
+    since.get_or_insert_with(std::time::Instant::now).elapsed().as_secs() >= 2
 }
 static BUSY: AtomicBool = AtomicBool::new(false);
 unsafe fn python(code: String, out: &'static str) {
