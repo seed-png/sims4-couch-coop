@@ -34,6 +34,8 @@ pub fn stop() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
+/// is this the number of a PlayStation controller?
+pub fn is(id: u32) -> bool { (FIRST..FIRST + 4).contains(&id) }
 pub fn any() -> bool { SLOTS.iter().any(|s| s.lock().unwrap().on) }
 pub fn state(id: u32) -> Option<XINPUT_GAMEPAD> {
     let s = SLOTS.get(id.checked_sub(FIRST)? as usize)?.lock().unwrap();
