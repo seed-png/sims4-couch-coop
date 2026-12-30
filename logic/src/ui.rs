@@ -43,6 +43,8 @@ pub struct Model { pub name: String, pub mood: String, pub needs: [i32; 6], pub 
     pub ps: bool,
     /// this player has keyboard and mouse; the first row a list shows then (the mouse must not push it along)
     pub desk: bool, pub top: usize,
+    /// asks who holds the only controller: the marked answer, and whether it is a PlayStation one; `bare`: nothing else is drawn
+    pub ask: Option<(usize, bool)>, pub bare: bool,
     /// how much higher the floor lies that is looked at than the Sim's
     pub lift: f32 }
 impl Model {
@@ -251,6 +253,34 @@ impl Pen {
 const NEEDS: [&str; 6] = ["\u{1F374}", "\u{26A1}", "\u{1F6BD}", "\u{1F6BF}", "\u{1F3AE}", "\u{1F4AC}"];
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
+    if !m.bare { play(p, who, m, w, h)?; }
+    if let Some((at, ps)) = m.ask { ask(&Pen { d: p.d.clone(), w: p.w.clone(), i: p.i.clone(), k: p.k, ps, desk: false }, at, w, h)?; }
+    Ok(())
+}
+/// Who holds the only controller?
+unsafe fn ask(p: &Pen, at: usize, w: f32, h: f32) -> Result<()> {
+    let (mw, rh) = (470.0, 76.0);
+    let mh = 74.0 + 2.0 * rh + 58.0;
+    let (x, y) = ((w - mw) / 2.0, (h - mh) / 2.0);
+    p.block(-2.0, -2.0, w + 4.0, h + 4.0, 0.0, c(0x05080a, 0.45))?;
+    p.block(x, y, mw, mh, 24.0, c(0x10161c, 0.95))?;
+    let title = "Who has this controller?";
+    let l = p.width(&p.layout(title, 24.0, true, mw, 1.0)?)?;
+    p.text(title, (w - l) / 2.0, y + 18.0, l + 6.0, 24.0, true, WHITE)?;
+    for (i, (name, more)) in [("Player 1", "Playing with this controller"), ("Player 2", "Player 1 uses keyboard and mouse")].into_iter().enumerate() {
+        let (yy, on) = (y + 68.0 + i as f32 * rh, i == at);
+        if on { p.block(x + 14.0, yy, mw - 28.0, rh - 4.0, 14.0, c(COLOR[i], 1.0))?; }
+        let ink = if on { c(0x0c1216, 1.0) } else { WHITE };
+        p.sign(NEEDS[4], x + 50.0, yy + rh / 2.0 - 2.0, 24.0, ink)?;
+        p.text(name, x + 86.0, yy + 9.0, mw - 110.0, 21.0, true, ink)?;
+        p.text(more, x + 86.0, yy + 38.0, mw - 110.0, 17.0, false, if on { ink } else { SOFT })?;
+    }
+    let v = [("A", "Choose"), ("B", "Close")];
+    let l = p.hints(&v, 0.0, 0.0, false)?;
+    p.hints(&v, (w - l) / 2.0, y + mh - 42.0, true)?;
+    Ok(())
+}
+unsafe fn play(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
     let own = c(COLOR[who], 1.0);
     if m.keys == 6 { return Ok(()) }
     if m.keys > 0 {
@@ -507,7 +537,7 @@ unsafe fn wheel(p: &Pen, own: D2D1_COLOR_F, u: &Menu, m: &Model, w: f32, h: f32)
     Ok(())
 }
 unsafe fn tag(p: &Pen, m: &Model) -> Result<f32> {
-    if m.keys > 0 || m.hover.is_empty() || m.menu.is_some() { return Ok(0.0) }
+    if m.bare || m.keys > 0 || m.hover.is_empty() || m.menu.is_some() { return Ok(0.0) }
     let l = p.width(&p.layout(&m.hover, 16.0, true, TAG[0] - 70.0, 1.0)?)?;
     p.block(0.0, 4.0, l + 54.0, 32.0, 16.0, PANEL)?;
     p.button("A", 6.0, 9.0, 0x7bd88f)?;

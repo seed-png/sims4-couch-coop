@@ -224,7 +224,13 @@ pub unsafe extern "C" fn before(s: P, n: usize) {
     // the travel map has no scene: far fewer lists than a picture with one
     static USUAL: AtomicU32 = AtomicU32::new(0);
     static FEW: AtomicU32 = AtomicU32::new(0);
-    if side < 2 { USUAL.store(lists, Relaxed); }
+    // (the fewest of the last pictures with one: a single busy picture, right after loading for example, says nothing)
+    static LOW: AtomicU32 = AtomicU32::new(u32::MAX);
+    static SEEN: AtomicU32 = AtomicU32::new(0);
+    if side < 2 {
+        LOW.fetch_min(lists, Relaxed);
+        if SEEN.fetch_add(1, Relaxed) % 60 == 59 { USUAL.store(LOW.swap(u32::MAX, Relaxed), Relaxed); } else { USUAL.fetch_min(lists, Relaxed); }
+    }
     if lists * 4 < USUAL.load(Relaxed) * 3 { FEW.fetch_add(1, Relaxed); } else { FEW.store(0, Relaxed); }
     play::FLAT.store(FEW.load(Relaxed) > 20, Relaxed);
     // a message of Steam ("controller connected") adds a list of its own at the end: then the menus stay the list they were
@@ -248,7 +254,7 @@ pub unsafe extern "C" fn before(s: P, n: usize) {
     static CAMS: Mutex<[Option<[[f32; 4]; 4]>; 2]> = Mutex::new([None; 2]);
     let mut cams = CAMS.lock().unwrap();
     if side < 2 { cams[side] = Some(twin::camera(side, slot)); }
-    if (play::ON.load(Relaxed) && side < 2) || play::GAME_UI.load(Relaxed) { play::paint(chain, &cams); }
+    if (play::ON.load(Relaxed) && side < 2) || play::GAME_UI.load(Relaxed) || play::ASKING.load(Relaxed) { play::paint(chain, &cams); }
     drop(cams);
     LISTS.store(0, Relaxed);
     play::every();

@@ -40,7 +40,7 @@ Split-screen for two players on one PC, in one running game, each with their own
 4. Copy the two files `dxgi.dll` and `couchcoop.dll` into that folder. If there already is a `dxgi.dll`, stop: another add-on uses that name. If it's ReShade, see [With ReShade](#with-reshade).
 5. Start the game as usual. In Game Options > Graphics, set Display Type to **Windowed Fullscreen**.
 6. Connect the controllers and load your household. **Player 1 presses Menu (≡)**, then **player 2 presses Menu (≡)**. On PlayStation controllers that is Options.
-   With only one controller: press Menu (≡) on it, move the mouse, and then player 2 presses Menu (≡) on the same controller.
+   With only one controller: press Menu (≡) on it. The game asks who has this controller. Choose **Player 2**, and player 1 plays with keyboard and mouse.
 
 You don't have to turn on script mods, and nothing goes into the Mods folder.
 
