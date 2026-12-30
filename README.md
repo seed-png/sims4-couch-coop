@@ -138,7 +138,7 @@ In build and buy, on the map and in the game's full pages, keyboard and mouse wo
 - Build and buy, the map and the game's other pages use the whole screen, one player at a time.
 - After an update of The Sims 4 the split may not work until the mod is updated. The game then runs as usual and says so once.
 - While the players are on different floors the game runs slower: about 108 instead of 185 pictures a second on the test PC, shared by both halves.
-- Untested: expansion and other packs (their items may show a plain box instead of a picture), the EA app version, other game versions, basements, long evenings, laptops and slower PCs.
+- Untested: expansion and other packs (their items may show a plain box instead of a picture), the EA app and Epic versions, other game versions, basements, long evenings, laptops and slower PCs.
 - The older DirectX 9 version of the game doesn't work with it.
 
 ## If something goes wrong
