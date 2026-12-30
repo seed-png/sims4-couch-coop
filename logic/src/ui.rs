@@ -16,7 +16,9 @@ pub struct Row { pub id: String, pub label: String, pub off: String, pub inside:
 #[derive(Clone, PartialEq, Default)]
 pub struct Ring { pub part: i32, pub count: String, pub mid: String }
 #[derive(Clone, PartialEq, Default)]
-pub struct Menu { pub title: String, pub text: String, pub rows: Vec<Row>, pub wheel: bool, pub sub: [String; 2],
+pub struct Menu { pub title: String, pub text: String, pub rows: Vec<Row>, pub wheel: bool,
+    /// a card: the line under its title, what A does, and what B does when that isn't closing it
+    pub sub: [String; 3],
     /// stands in the middle of the whole screen: whose it is
     pub by: Option<usize> }
 #[derive(Clone, PartialEq, Default)]
@@ -62,7 +64,7 @@ impl Model {
                 "J" => { let f = |i: usize| g(i).parse().unwrap_or(0.0); m.jump = (g(1).parse().unwrap_or(0), [f(2), f(3)]); }
                 "G" => m.game = Some(g(1).parse().unwrap_or(2)),
                 "Z" => (m.zone, m.family, m.modal, m.asked, m.built) = (g(1).parse().unwrap_or(0), g(2).parse().unwrap_or(0), g(3) != "0", g(3) == "2", g(4) == "1"),
-                "U" => if let Some(x) = &mut m.menu { x.sub = [g(1), g(2)]; },
+                "U" => if let Some(x) = &mut m.menu { x.sub = [g(1), g(2), g(3)]; },
                 "O" => if let Some(r) = m.menu.as_mut().and_then(|x| x.rows.last_mut()) { r.ring = Some(Ring { part: g(1).parse().unwrap_or(0), count: g(2), mid: g(3) }); },
                 "P" => if let Some(x) = &mut m.menu { x.by = Some(g(1).parse().unwrap_or(0).min(1)); },
                 "F" => m.lift = g(1).parse().unwrap_or(0.0),
@@ -410,7 +412,7 @@ unsafe fn play(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
         let from = if m.desk { m.top } else { m.at.saturating_sub(SHOW / 2) }.min(u.rows.len().saturating_sub(SHOW));
         // only as wide as what it says; all rows count, so it does not jump while scrolling
         let word = if card { u.sub[1].as_str() } else { "Choose" };
-        let no = if card { "Close" } else { "Back" };
+        let no = if card && u.sub[2].is_empty() { "Close" } else { "Back" };
         let (lw, ln) = (wide(word, 14.0, false)?, wide(no, 14.0, false)?);
         let mut need = wide(&u.title, 19.0, true)?.max(28.0 + lw + if ask { 0.0 } else { 18.0 + 28.0 + ln }) + 44.0;
         // rows only to read have nothing to choose
@@ -499,9 +501,11 @@ fn icon(id: &str) -> &'static str {
         "nHunger" => NEEDS[0], "nEnergy" => NEEDS[1], "nBladder" => NEEDS[2], "nHygiene" => NEEDS[3], "nFun" => NEEDS[4], "nSocial" => NEEDS[5],
         "skills" => "\u{1F4C8}", "aims" => "\u{2B50}", "kI" | "kL" | "kJ" | "kR" | "kG" | "kY" => "\u{E7F4}", "phone" => "\u{E8EA}",
         "kM" => "\u{1F5FA}", "kF2" => "\u{1F528}", "k" => "\u{E7F4}", "kESC" => "\u{E713}", "resume" => "\u{E768}", "leave" => "\u{1F6AA}",
-        "bag" => "\u{1F392}", "career" | "xjob" => "\u{1F4BC}", "people" => "\u{1F465}", "about" => "\u{1F464}",
+        "bag" => "\u{1F392}", "career" | "xjob" => "\u{1F4BC}", "people" => "\u{1F465}", "simology" => "\u{1F464}",
+        "groups" | "gstart" => "\u{1F91D}", "gend" => "\u{1F44B}", "business" | "xbiz" => "\u{1F3EA}", "xrank" => "\u{2B50}", "xcash" => "\u{1F4B0}", "xpeople" => "\u{1F465}",
+        "xlike" => "\u{1F44D}", "xnot" => "\u{1F44E}", "xplus" => "\u{2728}", "xfear" => "\u{1F628}",
         "xage" => "\u{1F382}", "xmood" => "\u{1F3AD}", "xtrait" => "\u{1F9E9}",
-        x if x.starts_with('o') => "\u{1F4E6}", _ => "\u{E711}",
+        x if x.starts_with('o') => "\u{1F4E6}", x if x.starts_with('r') => "\u{1F464}", x if x.starts_with("gc") => "\u{1F91D}", x if x.starts_with("b+") => "\u{1F513}", x if x.starts_with("b-") => "\u{1F512}", _ => "\u{E711}",
     }
 }
 /// The sign of an action.

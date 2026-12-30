@@ -47,5 +47,6 @@ With `dev`, a file `run.py` in `%USERPROFILE%\SimsCouch` is run once inside the 
 
 ## Known gaps
 
+- The cards `simology`, `groups`, `group` and `business` in `couch.py` were written from the game's own scripts and checked against stand-ins, not yet in the game
 - Real controllers are untested; so are the EA app version, basements and several hours in a row
 - The message shown after a game update breaks the mod was only tested by pretending (a file `oldcam` in the `SimsCouch` folder, `dev` build)

@@ -20,7 +20,7 @@ Split-screen for two players on one PC, in one running game, each with their own
 - Point and click with the left stick, as you would with a mouse.
 - Player 1 can swap between controller and keyboard and mouse at any time. What you touch is what counts, and the button hints change with it.
 - Each player sees their Sim's needs, mood and action queue, and gets their own menus and questions from the game.
-- Inventory, skills, career, relationships, aspiration, traits and phone open in your own half while the game keeps running. Use an item, or call or invite somebody, right from there.
+- Inventory, skills, career, relationships, aspiration, Simology, social groups, owned businesses and phone open in your own half while the game keeps running. Use an item, call or invite somebody, start a gathering, or open and close your business right from there.
 - Build and buy, the travel map and the game's full pages use the whole screen. Only the controller of the player who asked works in them, and the game waits meanwhile.
 - Look at another floor or change the walls without pausing.
 - Two players can never have the same Sim. If your Sim leaves for work, they stay yours: plan what they do when they are back, or switch to a Sim who is free.
@@ -80,7 +80,7 @@ The signs on the screen change to the PlayStation ones by themselves.
 | A | ✕ | Use what you point at, or walk there. Hold it on the floor for the menu of that spot |
 | B | ○ | Take back the last order. Hold it to stop everything |
 | X | □ | Needs wheel: pick one and your Sim takes care of it |
-| Y | △ | Main wheel: inventory, skills, career, relationships, aspiration, about your Sim, phone, map, build and buy |
+| Y | △ | Main wheel: inventory, skills, career, relationships, aspiration, Simology, social groups, owned business, phone, map, build and buy |
 | LB / RB | L1 / R1 | Change to another free Sim |
 | Right stick | Right stick | Turn and tilt the view |
 | LT / RT | L2 / R2 | Zoom |
@@ -138,6 +138,7 @@ In build and buy, on the map and in the game's full pages, keyboard and mouse wo
 - Build and buy, the map and the game's other pages use the whole screen, one player at a time.
 - After an update of The Sims 4 the split may not work until the mod is updated. The game then runs as usual and says so once.
 - While the players are on different floors the game runs slower: about 108 instead of 185 pictures a second on the test PC, shared by both halves.
+- The lists for Simology, social groups and owned businesses are new in 0.4.0 and were not yet tried inside the game. Making or changing a group or a business still needs the game's own page (Pause menu > Full game screen).
 - Untested: expansion and other packs (their items may show a plain box instead of a picture), the EA app and Epic versions, other game versions, basements, long evenings, laptops and slower PCs.
 - The older DirectX 9 version of the game doesn't work with it.
 

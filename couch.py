@@ -69,6 +69,7 @@ class Couch:
         self.house, self.kept = 0, [0, 0]
         self.said = False
         self.goal = [None, None]
+        self.club = [0, 0]            # the social group each player looks at
         self.zone = 0
         self.look = None
         self.arrived = None
@@ -439,7 +440,10 @@ class Couch:
             if i in ('leave', 'resume'): self.menu[p] = None; return
             if i == 'stop': self.menu[p] = None; return self.order(p, ['stop'])
             if i == 'phone': return self.open(p, None, None, True)
-            if i in self.CARDS: return getattr(self, i)(p)
+            if i in self.CARDS: return self.show_card(p, i)
+            if i[:2] == 'gc': self.club[p] = int(i[2:]); return self.show_card(p, 'group')
+            if i in ('gstart', 'gend'): return self.gather(p, i == 'gstart')
+            if i[:2] in ('b+', 'b-'): return self.trade(p, int(i[2:]), i[1] == '+')
             if i[0] == 'x': return                              # only to read
             if i[0] == 'o':
                 o = services.inventory_manager().get(int(i[1:]))
@@ -469,6 +473,7 @@ class Couch:
         elif k == 'back':
             m = self.menu[p]
             if m and m['path']: m['path'].pop(); self.page(p)
+            elif m and m.get('up'): self.show_card(p, m['up'])
             else: self.menu[p] = None
         elif k in ('cancel', 'stop') and sim is None:
             q = self.later.get(self.own[p], [])
@@ -542,11 +547,12 @@ class Couch:
         (_, speed), self.held = self.held, None
         g = services.game_clock_service()
         if g.clock_speed == S.PAUSED: g.set_clock_speed(speed, source=W.GAMEPLAY)
-    CARDS = ('aims', 'skills', 'bag', 'about', 'people', 'career')
+    CARDS = ('aims', 'skills', 'bag', 'simology', 'people', 'career', 'groups', 'group', 'business')
     def wheel(self, p):
         """everything the game has screens for; the letters are the game's own keys"""
         i = self.info(p)
-        rows = [['Inventory', 'bag'], ['Skills', 'skills'], ['Career', 'career'], ['Relationships', 'people'], ['Aspiration', 'aims'], ['About ' + i.first_name if i else 'About', 'about'],
+        rows = [['Inventory', 'bag'], ['Skills', 'skills'], ['Career', 'career'], ['Relationships', 'people'], ['Aspiration', 'aims'], ['Simology', 'simology'],
+                ['Social groups', 'groups'], ['Owned business', 'business'],
                 ['Phone', 'phone'], ['Map', 'kM'], ['Build and buy', 'kF2']] + ([['Leave the game', 'leave']] if p == 1 else [])
         self.round(p, i.first_name if i else '', rows)
     def goals(self, i):
@@ -600,11 +606,14 @@ class Couch:
         for n, (many, i, d) in sorted(got.items(), key=lambda x: x[0].lower()): text += ['I\to%d\t%s\t\t0' % (i, n + (' \u00d7%d' % many if many > 1 else '')), 'E\t%d' % d]
         self.card(p, 'bag', text, 'kI')
     AGES = {'BABY': 'Newborn', 'YOUNGADULT': 'Young adult'}
-    def about(self, p):
-        """age, mood and character"""
+    # what the game shows on its Simology page, in this order: kind of trait, its sign, the small line under it
+    TRAITS = (('ASPIRATION', 'xplus', 'Bonus trait'), ('GAMEPLAY', 'xplus', 'Earned trait'), ('LIFESTYLE', 'xplus', 'Lifestyle'), ('UNIVERSITY_DEGREE', 'xplus', 'Degree'),
+              ('FEAR', 'xfear', 'Fear'), ('FOOD_RESTRICTION', 'xplus', ''), ('LIKE', 'xlike', ''), ('DISLIKE', 'xnot', ''))
+    def simology(self, p):
+        """age, mood, character, and what the Sim likes"""
         i = self.info(p)
         if i is None: self.menu[p] = None; return
-        text = ['M\t%s %s' % (i.first_name, i.last_name), 'U\t\tOpen']
+        text = ['M\t%s\u2019s Simology' % i.first_name, 'U\t\tOpen']
         age = self.AGES.get(i.age.name, i.age.name.capitalize())
         try: left = int(math.ceil(i.days_until_ready_to_age())) if i.can_age_up() else None
         except Exception: left = None
@@ -615,10 +624,151 @@ class Couch:
             try: m = self.words.say(m.mood_names[0]() if m.mood_names else None)
             except Exception: m = ''
             if m: text += ['I\txmood\t%s\t\t0' % m, 'D\tMood']
-        for t in i.trait_tracker.personality_traits:
-            n = self.words.say(t.display_name(i))
-            if n: text += ['I\txtrait\t%s\t\t0' % n]
-        self.card(p, 'about', text, 'kY')
+        seen = set()
+        def trait(t, sign, say):
+            try: n = self.words.say(t.display_name(i) if callable(t.display_name) else t.display_name)
+            except Exception: n = ''
+            if not n or n in seen: return None
+            seen.add(n)
+            return (n, ['I\t%s\t%s\t\t0' % (sign, n)] + (['D\t' + say] if say else []))
+        for t in i.trait_tracker.personality_traits: text += (trait(t, 'xtrait', '') or (0, []))[1]
+        have = list(i.trait_tracker.equipped_traits)
+        for kind, sign, say in self.TRAITS:
+            for n, l in sorted(x for x in (trait(t, sign, say) for t in have if getattr(t.trait_type, 'name', '') == kind) if x): text += l
+        self.card(p, 'simology', text, 'kY')
+    # --- social groups (the game's clubs)
+    def clubs(self, i):
+        s = services.get_club_service()
+        return sorted(s.get_clubs_for_sim_info(i), key=lambda c: self.words.say(c.name).lower()) if s is not None else []
+    def groups(self, p):
+        """the clubs the Sim belongs to; choosing one shows it"""
+        i = self.info(p)
+        got = self.clubs(i) if i else []
+        if not got: self.menu[p] = None; return self.tell(p, '%s is in no social group' % (i.first_name if i else 'Nobody'))
+        text = ['M\t%s\u2019s social groups' % i.first_name, 'U\t\tOpen']
+        for c in got:
+            n = len(c.members)
+            say = (['Together now'] if c.get_gathering() is not None else []) + (['Leader'] if c.leader is i else []) + ['%d member%s' % (n, '' if n == 1 else 's')]
+            text += ['I\tgc%d\t%s\t\t0' % (c.club_id, self.words.say(c.name) or 'Group'), 'D\t' + ' \u00b7 '.join(say)]
+        self.card(p, 'groups', text)
+    def group(self, p):
+        """one club: meeting, what its members like to do together, and who they are"""
+        i = self.info(p)
+        c = next((c for c in self.clubs(i) if c.club_id == self.club[p]), None) if i else None
+        if c is None: return self.groups(p)
+        text = ['M\t' + (self.words.say(c.name) or 'Group')]
+        try:
+            from clubs.club_tuning import ClubTunables
+            n = int(c.bucks_tracker.get_bucks_amount_for_type(ClubTunables.CLUB_BUCKS_TYPE))
+            text.append('U\t%s club points\tChoose' % format(n, ','))
+        except Exception: text.append('U\t\tChoose')
+        if c.get_gathering() is not None: text += ['I\tgend\tEnd the gathering\t\t0']
+        else:
+            why = 'Your Sim is out' if self.sim(p) is None else '' if self.may_gather(c) else 'Not possible at this place'
+            text += ['I\tgstart\tStart a gathering here\t%s\t0' % why]
+        for good in (True, False):
+            for r in c.rules:
+                n = self.words.say(getattr(r.action, 'name', None)) if r.is_encouraged == good else ''
+                if n: text += ['I\t%s\t%s\t\t0' % ('xlike' if good else 'xnot', n), 'D\t' + ('They do this together' if good else 'Not welcome here')]
+        got = []
+        for x in c.members:
+            if x is i: continue
+            say = (['Leader'] if c.leader is x else []) + (['Here now'] if x.get_sim_instance() is not None else [])
+            got.append((c.leader is not x, '%s %s' % (x.first_name, x.last_name), x.sim_id, say))
+        for _, n, k, say in sorted(got): text += ['I\tr%d\t%s\t\t0' % (k, n)] + (['D\t' + ' \u00b7 '.join(say)] if say else [])
+        self.card(p, 'group', text, up='groups')
+    def may_gather(self, c):
+        try: return bool(c.is_zone_valid_for_gathering(services.current_zone_id()))
+        except Exception: return False
+    def gather(self, p, on):
+        """starts or ends a gathering, the way the game's own club page does"""
+        i, s = self.info(p), services.get_club_service()
+        c = next((c for c in self.clubs(i) if c.club_id == self.club[p]), None) if i else None
+        if c is None: return
+        now = c.get_gathering()
+        if on and now is None:
+            if self.sim(p) is None: return self.tell(p, 'Your Sim is out')
+            if not self.may_gather(c): return self.tell(p, 'They can\u2019t meet at this place')
+            s.start_gathering(c, host_sim_id=i.sim_id, invited_sims=(i,))
+            self.tell(p, '%s: the gathering begins' % self.words.say(c.name) if c.get_gathering() is not None else 'They can\u2019t meet right now')
+        elif not on and now is not None: now._self_destruct()
+        self.group(p)
+    # --- businesses: that of the Sim, and those of the household
+    KIND = {'RETAIL': 'Shop', 'RESTAURANT': 'Restaurant', 'VET': 'Vet clinic', 'RENTAL_UNIT': 'Rental unit', 'SMALL_BUSINESS': 'Small business'}
+    def firms(self, i):
+        s, got = services.business_service(), []
+        if s is None: return got
+        own = s.get_business_manager_for_sim(i.sim_id)
+        if own is not None: got.append(own)
+        # (a small business belongs to one Sim: that of another member is not listed)
+        for t in list(s.get_business_trackers_for_household(i.household_id) or ()):
+            if t.business_type.name != 'SMALL_BUSINESS': got += [b for b in list(t.business_managers.values()) if b is not own]
+        return got
+    def firm(self, b):
+        """its name, and whether its place is the one the players are at"""
+        kind, zone = b.business_type.name, b.business_zone_id
+        small = kind == 'SMALL_BUSINESS'
+        name = getattr(b, 'name', '') if small else ''
+        if not name and zone and not small:
+            z = services.get_persistence_service().get_zone_proto_buff(zone)
+            name = z.name if z is not None else ''
+        return name if isinstance(name, str) and name else self.KIND.get(kind, 'Business'), kind, zone == services.current_zone_id()
+    def business(self, p):
+        """how the business goes; it can be opened and closed here"""
+        i = self.info(p)
+        got = self.firms(i) if i else []
+        if not got: self.menu[p] = None; return self.tell(p, '%s owns no business' % (i.first_name if i else 'Nobody'))
+        cash = lambda v: '%s\u00a7%s' % ('-' if v < 0 else '', format(abs(int(v)), ','))
+        def ask(f):
+            # each kind of business counts other things; what one doesn't have is left out
+            try: return f()
+            except Exception: return None
+        text = ['M\t%s\u2019s business' % i.first_name if len(got) == 1 else 'M\t%s\u2019s businesses' % i.first_name, 'U\t\tChoose']
+        for n, b in enumerate(got):
+            name, kind, here = self.firm(b)
+            small = kind == 'SMALL_BUSINESS'
+            text += ['I\txbiz\t%s\t\t0' % name, 'D\t%s \u00b7 %s' % (self.KIND.get(kind, 'Business'), 'Open now' if b.is_open else 'Closed')]
+            if kind == 'RENTAL_UNIT': continue
+            if b.is_open: text += ['I\tb-%d\tClose for today\t%s\t0' % (n, '' if here else 'Only at the business')]
+            else:
+                fee = ask(lambda: int(b.tuning_data.opening_fee)) if small else 0
+                may = ask(b.can_open) and ask(lambda: b.is_zone_assigned_allowed(services.current_zone_id())) if small else here
+                text += ['I\tb+%d\tOpen the business\t%s\t0' % (n, '' if may else 'Not possible at this place')] + (['D\tCosts ' + cash(fee)] if fee else [])
+            level = ask(b.get_business_rank_level) if small else None
+            if level is not None: text += ['I\txrank\tRank %d\t\t0' % level]
+            stars = None if small else ask(b.get_star_rating)
+            if stars is not None: text += ['I\txrank\t%s of 5 stars\t\t0' % ('%g' % stars)]
+            worth = ask(b.get_business_value) if small else None
+            if worth: text += ['I\txcash\tWorth %s\t\t0' % cash(worth)]
+            made, paid, came = ask(lambda: int(b.daily_revenue)), ask(lambda: int(b.get_daily_outgoing_costs())), ask(b.get_session_customers_served) if small else None
+            if made is not None and paid is not None: text += ['I\txcash\t%s today\t\t0' % cash(made - paid), 'D\tEarned %s \u00b7 Spent %s' % (cash(made), cash(paid))]
+            if came: text += ['I\txpeople\t%d customer%s today\t\t0' % (came, '' if came == 1 else 's')]
+            for x in ask(lambda: sorted(b.get_employees_sim_info(), key=lambda x: x.first_name)) or () if small else ():
+                if x is not None and x is not i: text += ['I\tr%d\t%s %s\t\t0' % (x.sim_id, x.first_name, x.last_name), 'D\tWorks here']
+        self.card(p, 'business', text)
+    def trade(self, p, n, on):
+        """opens or closes a business"""
+        i = self.info(p)
+        got = self.firms(i) if i else []
+        if n >= len(got) or bool(got[n].is_open) == on: return self.business(p) if got else None
+        b, sim = got[n], self.sim(p)
+        name, kind, here = self.firm(b)
+        small = kind == 'SMALL_BUSINESS'
+        if on and small and not (b.can_open() and b.is_zone_assigned_allowed(services.current_zone_id())) or not here and not (on and small): return self.tell(p, 'Not possible at this place')
+        if small and not on and self.asks_first(i, b): return
+        b.set_open(on)
+        if bool(b.is_open) == on: self.tell(p, '%s is %s' % (name, 'open' if on else 'closed'))
+        else: self.tell(p, 'It can\u2019t open right now' if on else 'It can\u2019t close right now')
+        if self.menu[p]: self.business(p)
+    def asks_first(self, i, b):
+        """a class or a special day that would be cut short: the game asks before it closes"""
+        from small_business.small_business_tuning import SmallBusinessTunables as T
+        c = services.client_manager().get_first_client()
+        s = services.get_zone_situation_manager().get_situation_by_tag(frozenset([T.HOBBY_CLASS_SITUATION_TAG]))
+        if s is not None: b.show_hobby_class_cancel_dialog(i, s, c.id); return True
+        day = T.PERK_SETTINGS.customer_appreciation_day
+        if day is not None and i.has_buff(day.buff.buff_type): b.show_customer_appreciation_day_cancel_dialog(i); return True
+        return False
     def people(self, p):
         """everybody the Sim knows, closest first; choosing one shows what can be done"""
         import sims4.resources
@@ -674,11 +824,19 @@ class Couch:
                 if say: text += ['I\tx\t%s\t\t0' % say, 'O\t%d\t\t%s' % (100 if done else max(0, min(100, 100 * have / n)) if n else 0, '\ue73e' if done else '' if n <= 1 else int(have))]
         if len(text) == 2: text.append('I\txjob\tNo job yet\t\t0')
         self.card(p, 'career', text, 'kJ')
-    def card(self, p, kind, text, page):
+    def show_card(self, p, kind):
+        """a card that can't be made (an update changed what it reads) closes; everything else goes on"""
+        try: getattr(self, kind)(p)
+        except Exception:
+            note()
+            self.menu[p] = None
+            self.tell(p, 'This list does not work with your game version')
+    def card(self, p, kind, text, page=None, up=None):
         """a list in the player's own half while time runs on; only the last row leads to the game's own page, which stops the clock"""
-        text = text + ['I\t%s\tFull page\t\t0' % page, 'D\tPauses the game']
+        if up: text = text[:1] + [text[1] + '\tBack'] + text[2:]
+        if page: text = text + ['I\t%s\tFull page\t\t0' % page, 'D\tPauses the game']
         rows = [[l.split('\t')[2], l.split('\t')[1], 0, '', 0] for l in text if l[0] == 'I']
-        self.menu[p] = {'title': '', 'path': [], 'rows': rows, 'items': [], 'sim': self.sim(p), 'n': self.n, 'card': kind, 'text': text}
+        self.menu[p] = {'title': '', 'path': [], 'rows': rows, 'items': [], 'sim': self.sim(p), 'n': self.n, 'card': kind, 'up': up, 'text': text}
     def reached(self):
         """a goal of a player's Sim was reached: a short notice in that half"""
         for p in (0, 1):
@@ -875,7 +1033,7 @@ class Couch:
         self.where()
         if self.n % 60 == 7: self.reached()
         for p in (0, 1):
-            if self.n % 30 == 3 and self.menu[p] and self.menu[p].get('card'): getattr(self, self.menu[p]['card'])(p)
+            if self.n % 30 == 3 and self.menu[p] and self.menu[p].get('card'): self.show_card(p, self.menu[p]['card'])
         for p in (0, 1):
             for l in self.asked(p):
                 if l: self.order(p, l.split('\t'))
