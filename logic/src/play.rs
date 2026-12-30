@@ -34,8 +34,12 @@ pub struct Talk { seen: u32, model: ui::Model, title: String, at: usize, orders:
     /// a menu was asked for and is on its way: the stick already belongs to it
     coming: Option<Instant>,
     /// since when this player is in
-    since: Option<Instant> }
-const QUIET: Talk = Talk { seen: 0, model: ui::Model { name: String::new(), mood: String::new(), needs: [-1; 6], doing: vec![], clock: [0; 5], hover: String::new(), note: String::new(), menu: None, at: 0, aim: None, jump: (0, [0.0; 2]), game: None, zone: 0, family: 0, modal: false, asked: false, keys: 0, two: false, hot: [None; 2], both: false, help: false, call: 0, ps: false }, title: String::new(), at: 0, orders: vec![], hover: None, held: None, shown: None, size: (0, 0), jumped: 0, to: None, down: [None; 2], buzz: (0.0, 0.0), aimed: None, goes: None, chose: vec![], coming: None, since: None };
+    since: Option<Instant>,
+    /// how far the view is on its way to another floor
+    lifted: f32,
+    /// the stick was let go since this list opened (it may still be tilted from choosing in the wheel)
+    calm: bool }
+const QUIET: Talk = Talk { seen: 0, model: ui::Model { name: String::new(), mood: String::new(), needs: [-1; 6], doing: vec![], clock: [0; 5], hover: String::new(), note: String::new(), menu: None, at: 0, aim: None, jump: (0, [0.0; 2]), game: None, zone: 0, family: 0, built: false, modal: false, asked: false, keys: 0, two: false, hot: [None; 2], both: false, help: false, call: 0, ps: false, lift: 0.0 }, title: String::new(), at: 0, orders: vec![], hover: None, held: None, shown: None, size: (0, 0), jumped: 0, to: None, down: [None; 2], buzz: (0.0, 0.0), aimed: None, goes: None, chose: vec![], coming: None, since: None, lifted: 0.0, calm: true };
 static TALK: Mutex<[Talk; 2]> = Mutex::new([QUIET; 2]);
 /// Player 2 chose to stop.
 static LEAVE: AtomicBool = AtomicBool::new(false);
@@ -122,8 +126,10 @@ pub fn every() {
     for (i, t) in talk.iter_mut().enumerate() { hear(i, t); }
     if HALT.swap(false, Relaxed) { talk[0].orders.push("speed\t-9".into()); }
     let a_game = GAME_UI.load(Relaxed) || talk.iter().any(|t| t.model.game.is_some());
-    // View opens the game's own screen for whoever pressed it; only they get out of it again, unless their controller is gone
+    // View opens our menu in the middle for whoever pressed it (the script stops the clock), and closes what was opened. Only who opened something gets out of it again, unless their controller is gone
     let owner = OWNER.load(Relaxed);
+    // whose menu stands in the middle
+    let pause = talk.iter().position(|t| t.model.menu.as_ref().is_some_and(|m| m.by.is_some()));
     let may = |i: usize| owner > 1 || owner == i || a.p[owner].pad.is_none();
     let (inside, small) = (GAME_UI.load(Relaxed), { let c = CLOSE.lock().unwrap(); !c.0.is_empty() && c.0 != "F1" });
     static MAP: AtomicBool = AtomicBool::new(false);
@@ -150,6 +156,13 @@ pub fn every() {
     let inside = GAME_UI.load(Relaxed);
     if !inside { POP.store(false, Relaxed); }
     let modal = inside && link::fresh() && talk[0].model.modal;
+    // building may also begin and end with the game's own buttons; the split screen must not come back into it
+    static BUILT: AtomicBool = AtomicBool::new(false);
+    let built = inside && link::fresh() && talk[0].model.built;
+    if BUILT.swap(built, Relaxed) != built && inside && link::fresh() {
+        let mut c = CLOSE.lock().unwrap();
+        if built && c.0.is_empty() { c.0 = "F1".into(); } else if !built && c.0 == "F1" { c.0.clear(); }
+    }
     // building: Esc lets go of a thing, but with empty hands it opens the game's menu; nobody asked for that
     static LET: Mutex<Option<(Instant, u8)>> = Mutex::new(None);
     if inside && CLOSE.lock().unwrap().0 == "F1" {
@@ -182,11 +195,13 @@ pub fn every() {
         talk[i].orders.push("done".into());
     } else if let (Some(s), true) = (*shut, modal) {
         if now >= s.1 { if s.2 < 5 { crate::mouse::press("ESC", 0); *shut = Some((s.0, now + std::time::Duration::from_millis(700), s.2 + 1)); } else { *shut = None; } }
-    } else if let Some(i) = (0..2).find(|i| may(*i) && (a.p[*i].pressed(XINPUT_GAMEPAD_BACK) || inside && small && a.p[*i].pressed(XINPUT_GAMEPAD_B))) {
+    } else if let (Some(i), false) = ((0..2).find(|i| a.p[*i].known && a.p[*i].pressed(XINPUT_GAMEPAD_BACK)), a_game || inside) {
+        if pause.is_none_or(|q| q == i) { talk[i].orders.push("menu".into()); talk[i].buzz.0 = 0.4; talk[i].coming = Some(now); }
+    } else if let Some(i) = (0..2).find(|i| inside && may(*i) && (a.p[*i].pressed(XINPUT_GAMEPAD_BACK) || small && a.p[*i].pressed(XINPUT_GAMEPAD_B))) {
         if map && flat { crate::mouse::shut_map(talk[0].model.family); }
         // one of the game's windows is open: B closes that one (the game gets it as Esc), View closes all of them
         else if modal { if a.p[i].pressed(XINPUT_GAMEPAD_BACK) { *shut = Some((i, now, 0)); } }
-        else if inside { if map { CLOSE.lock().unwrap().0.clear(); } leave(); talk[i].orders.push("done".into()); } else if a.p[i].known { enter(i, "", talk[i].model.zone); talk[i].orders.push("game".into()); }
+        else { if map { CLOSE.lock().unwrap().0.clear(); } leave(); talk[i].orders.push("done".into()); }
     }
     for (i, t) in talk.iter_mut().enumerate() { if !t.orders.is_empty() && link::ask(i, &t.orders.join("\n")) { t.orders.clear(); } }
     let (mut slip, mut smooth) = ([0f32; 3], false);
@@ -210,7 +225,13 @@ pub fn every() {
                 (p.look, p.known, p.follow) = (up(if other.here { other.at } else { sim.at }), true, true);
             }
         }
-        if a_game { continue }
+        // another floor: the view goes there too
+        let t = &mut talk[i];
+        let step = (t.model.lift - t.lifted) * (1.0 - (-9.0 * dt).exp());
+        t.lifted += step;
+        p.look[1] += step;
+        // (the other player's menu in the middle: only they choose)
+        if a_game || pause.is_some_and(|q| q != i) { continue }
         let menu = say(i, p, &mut talk[i], two, now);
         if let Some(d) = p.pad {
             let t = &mut talk[i];
@@ -254,11 +275,12 @@ pub fn every() {
                 p.look[0] += c * x + s * z;
                 p.look[2] += -s * x + c * z;
             }
-            if p.pressed(XINPUT_GAMEPAD_RIGHT_THUMB) { (p.follow, p.at) = (true, [0.5, 0.5]); }
+            if p.pressed(XINPUT_GAMEPAD_RIGHT_THUMB) { (p.follow, p.at) = (true, [0.5, 0.5]); t.orders.push("floor\t0".into()); }
         }
         if p.follow && sim.here {
             let k = 1.0 - (-6.0 * dt).exp(); // soft, a Sim moves in small steps
-            let t = up(sim.at);
+            let mut t = up(sim.at);
+            t[1] += talk[i].lifted;
             for j in 0..3 { p.look[j] += (t[j] - p.look[j]) * k; }
         }
     }
@@ -279,13 +301,15 @@ pub fn every() {
     let begin = if GAME_UI.load(Relaxed) && CLOSE.lock().unwrap().0.len() == 1 { [0.92, 0.93] } else { [0.5, 0.5] };
     // on the map B leaves it; Esc would open the game's menu there
     let esc = !(GAME_UI.load(Relaxed) && CLOSE.lock().unwrap().0 == "M");
-    crate::mouse::every(game, owner, begin, esc, &a.p, dt);
+    let scene = esc && GAME_UI.load(Relaxed) && link::fresh() && !flat;
+    crate::mouse::every(game, owner, begin, esc, scene, &a.p, dt);
     let two = a.two && a.p[1].known && !game && !crate::twin::FAIL.load(Relaxed);
     if two && !TWO.load(Relaxed) { crate::mouse::walls(); }
     TWO.store(two, Relaxed);
-    crate::mouse::park(two, dt);
     if a.beat as usize % crate::OFTEN == 1 { log(&format!("in front {} pads {:?} game {game} waiting {}", crate::mouse::front(), a.p.map(|p| p.pad.map(|d| (d.id, d.buttons))), a.waiting)); }
-    ON.store(!game && !crate::twin::FAIL.load(Relaxed) && a.p.iter().any(|p| p.pad.is_some()), Relaxed);
+    let ours = !game && !crate::twin::FAIL.load(Relaxed) && a.p.iter().any(|p| p.pad.is_some());
+    ON.store(ours, Relaxed);
+    crate::mouse::park(ours, dt);
 }
 fn up(p: [f32; 3]) -> [f32; 3] { [p[0], p[1] + 1.1, p[2]] }
 fn pads(a: &mut All, now: Instant) {
@@ -346,8 +370,9 @@ fn hear(i: usize, t: &mut Talk) {
             // a menu starts at what was chosen in it the last time; the needs start at the worst one
             let needs = t.model.menu.as_ref().is_some_and(|m| m.rows.iter().any(|r| r.id == "stop"));
             let last = t.chose.iter().find(|c| c.0 == title && !needs).map(|c| c.1.clone());
-            t.at = last.and_then(|l| t.model.menu.as_ref()?.rows.iter().position(|r| r.label == l && r.off.is_empty())).unwrap_or(0);
+            t.at = last.filter(|_| t.model.menu.as_ref().is_some_and(|m| m.by.is_none())).and_then(|l| t.model.menu.as_ref()?.rows.iter().position(|r| r.label == l && r.off.is_empty())).unwrap_or(0);
             t.title = title;
+            t.calm = false;
         }
     }
 }
@@ -369,8 +394,10 @@ fn say(i: usize, p: &Player, t: &mut Talk, two: bool, now: Instant) -> bool {
                     if to != t.at { t.at = to; t.buzz.0 = 0.13; }
                 }
             }
+            if d.left[1].abs() < 0.3 && d.left[0].abs() < 0.3 { t.calm = true; }
+            let tilt = if t.calm { d.left[1] } else { 0.0 };
             // one step at once, then a steady run
-            let y = if round { if d.buttons & (XINPUT_GAMEPAD_DPAD_LEFT.0 | XINPUT_GAMEPAD_DPAD_UP.0) != 0 { -1 } else if d.buttons & (XINPUT_GAMEPAD_DPAD_RIGHT.0 | XINPUT_GAMEPAD_DPAD_DOWN.0) != 0 { 1 } else { 0 } } else if d.buttons & XINPUT_GAMEPAD_DPAD_UP.0 != 0 || d.left[1] > 0.3 { -1 } else if d.buttons & XINPUT_GAMEPAD_DPAD_DOWN.0 != 0 || d.left[1] < -0.3 { 1 } else { 0 };
+            let y = if round { if d.buttons & (XINPUT_GAMEPAD_DPAD_LEFT.0 | XINPUT_GAMEPAD_DPAD_UP.0) != 0 { -1 } else if d.buttons & (XINPUT_GAMEPAD_DPAD_RIGHT.0 | XINPUT_GAMEPAD_DPAD_DOWN.0) != 0 { 1 } else { 0 } } else if d.buttons & XINPUT_GAMEPAD_DPAD_UP.0 != 0 || tilt > 0.3 { -1 } else if d.buttons & XINPUT_GAMEPAD_DPAD_DOWN.0 != 0 || tilt < -0.3 { 1 } else { 0 };
             let step = match t.held {
                 _ if y == 0 => { t.held = None; false }
                 Some((h, at, fast)) if h == y => { let w = if fast { 0.075 } else { 0.32 }; if (now - at).as_secs_f32() > w { t.held = Some((y, now, true)); true } else { false } }
@@ -421,14 +448,11 @@ fn say(i: usize, p: &Player, t: &mut Talk, two: bool, now: Instant) -> bool {
             if p.pressed(XINPUT_GAMEPAD_LEFT_SHOULDER) { go("next\t-1".into()); }
             if p.pressed(XINPUT_GAMEPAD_RIGHT_SHOULDER) { go("next\t1".into()); }
             if p.pressed(XINPUT_GAMEPAD_LEFT_THUMB) { go("speed\tround".into()); }
-            for (b, x, y) in [(XINPUT_GAMEPAD_DPAD_LEFT, -1, 0), (XINPUT_GAMEPAD_DPAD_RIGHT, 1, 0), (XINPUT_GAMEPAD_DPAD_UP, 0, 1), (XINPUT_GAMEPAD_DPAD_DOWN, 0, -1)] {
-                if p.pressed(b) {
-                    let (w, [h, wide]) = (p.camera(), *LENS.lock().unwrap());
-                    let mut s = format!("jump\t{x}\t{y}\t{}\t{}\t{}\t{h}", p.at[0] * 2.0 - 1.0, 1.0 - p.at[1] * 2.0, h * wide * if two { 0.5 } else { 1.0 });
-                    for r in w { for v in &r[..3] { s += &format!("\t{v}"); } }
-                    go(s);
-                }
-            }
+            // floors are each player's own; the walls are one setting of the game, for both halves
+            if p.pressed(XINPUT_GAMEPAD_DPAD_UP) { go("floor\t1".into()); t.buzz.0 = 0.2; }
+            if p.pressed(XINPUT_GAMEPAD_DPAD_DOWN) { go("floor\t-1".into()); t.buzz.0 = 0.2; }
+            if p.pressed(XINPUT_GAMEPAD_DPAD_LEFT) { crate::mouse::press("END", 0); t.buzz.0 = 0.2; }
+            if p.pressed(XINPUT_GAMEPAD_DPAD_RIGHT) { crate::mouse::press("HOME", 0); t.buzz.0 = 0.2; }
         }
         if p.pressed(XINPUT_GAMEPAD_START) { go("speed\tpause".into()); }
         if t.orders.len() < 12 { t.orders.append(&mut new); }
@@ -458,11 +482,14 @@ pub unsafe fn paint(chain: &windows::Win32::Graphics::Dxgi::IDXGISwapChain, cams
     let (halves, bob) = {
         let (a, mut t) = (ALL.lock().unwrap(), TALK.lock().unwrap());
         let wide = LENS.lock().unwrap()[1];
+        let pause = t.iter().position(|t| t.model.menu.as_ref().is_some_and(|m| m.by.is_some())).filter(|_| owner > 1);
         let hot = std::array::from_fn(|i| if i < n as usize && owner > 1 && a.p[i].pad.is_some() && t[i].model.menu.is_none() { ui::bar(i, a.p[i].at, two, wide).0 } else { None });
         let halves: Vec<paint::Half> = (0..n).map(|i| {
             let who = if owner < 2 { owner } else { i };
             let mut m = t[who].model.clone();
             m.at = t[i].at;
+            // the menu in the middle lies across both halves
+            if let Some(q) = pause { (m.menu, m.at) = (t[q].model.menu.clone(), t[q].at); }
             (m.two, m.both, m.clock) = (two, two && t[0].model.note == t[1].model.note, t[0].model.clock);
             m.hot = hot;
             // a new player sees the buttons for a while
@@ -472,7 +499,7 @@ pub unsafe fn paint(chain: &windows::Win32::Graphics::Dxgi::IDXGISwapChain, cams
             m.ps = a.p[who].pad.is_some_and(|d| d.id >= ps::FIRST);
             m.call = if i == 1 && a.p[1].pad.is_none() { 2 } else if i == 0 && a.waiting && !two { 1 } else { 0 };
             if t[i].shown.as_ref() != Some(&m) || t[i].size != (each, h) { ui::want(i, who, &m, each, h); t[i].shown = Some(m); t[i].size = (each, h); }
-            paint::Half { x: (each * i as u32) as f32, w: each as f32, at: a.p[i].at, on: owner > 1 && a.p[i].pad.is_some() && t[i].model.menu.is_none() && hot[i as usize].is_none(), cam: cams[i] }
+            paint::Half { x: (each * i as u32) as f32, w: each as f32, at: a.p[i].at, on: owner > 1 && pause.is_none() && a.p[i].pad.is_some() && t[i].model.menu.is_none() && hot[i as usize].is_none(), cam: cams[i] }
         }).collect();
         let s = link::who(1);
         (halves, (two && s.here).then(|| { let g = a.head; [g[0], g[1] + 0.30 + (time * 1.8).sin() * 0.025, g[2]] }))

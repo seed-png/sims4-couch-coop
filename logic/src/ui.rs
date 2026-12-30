@@ -7,18 +7,26 @@ use windows::Win32::System::Com::*;
 use windows_numerics::Vector2;
 
 #[derive(Clone, PartialEq, Default)]
-pub struct Row { pub id: String, pub label: String, pub off: String, pub inside: u32, pub ring: Option<Ring> }
+pub struct Row { pub id: String, pub label: String, pub off: String, pub inside: u32, pub ring: Option<Ring>,
+    /// a second, smaller line
+    pub more: String,
+    /// the number of the thing whose picture stands in front
+    pub pic: u64 }
 /// How far something is, in percent; the amount in words; what stands inside the ring
 #[derive(Clone, PartialEq, Default)]
 pub struct Ring { pub part: i32, pub count: String, pub mid: String }
 #[derive(Clone, PartialEq, Default)]
-pub struct Menu { pub title: String, pub text: String, pub rows: Vec<Row>, pub wheel: bool, pub sub: [String; 2] }
+pub struct Menu { pub title: String, pub text: String, pub rows: Vec<Row>, pub wheel: bool, pub sub: [String; 2],
+    /// stands in the middle of the whole screen: whose it is
+    pub by: Option<usize> }
 #[derive(Clone, PartialEq, Default)]
 pub struct Model { pub name: String, pub mood: String, pub needs: [i32; 6], pub doing: Vec<(String, String)>, pub clock: [i32; 5], pub hover: String, pub note: String, pub menu: Option<Menu>, pub at: usize, pub aim: Option<[f32; 3]>, pub jump: (i32, [f32; 2]), pub game: Option<usize>, pub zone: i32,
     /// letters in the family's name
     pub family: i32,
     /// a window of the game waits for an answer
     pub modal: bool, pub asked: bool,
+    /// the game is in its build mode
+    pub built: bool,
     /// what the buttons do in the game's own screen; nothing else is drawn then
     pub keys: u8,
     /// the screen is split: what both share stands once, in the middle
@@ -32,7 +40,9 @@ pub struct Model { pub name: String, pub mood: String, pub needs: [i32; 6], pub 
     /// 1 = a second controller could join, 2 = this player's controller is gone
     pub call: u8,
     /// holds a PlayStation controller: other signs on the buttons
-    pub ps: bool }
+    pub ps: bool,
+    /// how much higher the floor lies that is looked at than the Sim's
+    pub lift: f32 }
 impl Model {
     pub fn read(s: &str) -> Model {
         let mut m = Model { needs: [-1; 6], ..Default::default() };
@@ -47,14 +57,18 @@ impl Model {
                 "A" => { let f = |i: usize| g(i).parse().unwrap_or(0.0); m.aim = Some([f(1), f(2), f(3)]); }
                 "J" => { let f = |i: usize| g(i).parse().unwrap_or(0.0); m.jump = (g(1).parse().unwrap_or(0), [f(2), f(3)]); }
                 "G" => m.game = Some(g(1).parse().unwrap_or(2)),
-                "Z" => (m.zone, m.family, m.modal, m.asked) = (g(1).parse().unwrap_or(0), g(2).parse().unwrap_or(0), g(3) != "0", g(3) == "2"),
+                "Z" => (m.zone, m.family, m.modal, m.asked, m.built) = (g(1).parse().unwrap_or(0), g(2).parse().unwrap_or(0), g(3) != "0", g(3) == "2", g(4) == "1"),
                 "U" => if let Some(x) = &mut m.menu { x.sub = [g(1), g(2)]; },
                 "O" => if let Some(r) = m.menu.as_mut().and_then(|x| x.rows.last_mut()) { r.ring = Some(Ring { part: g(1).parse().unwrap_or(0), count: g(2), mid: g(3) }); },
+                "P" => if let Some(x) = &mut m.menu { x.by = Some(g(1).parse().unwrap_or(0).min(1)); },
+                "F" => m.lift = g(1).parse().unwrap_or(0.0),
+                "E" => if let Some(r) = m.menu.as_mut().and_then(|x| x.rows.last_mut()) { r.pic = g(1).parse().unwrap_or(0); },
                 "W" => if let Some(x) = &mut m.menu { x.wheel = true; },
                 "N" => m.note = g(1),
                 "M" => m.menu = Some(Menu { title: g(1), ..Default::default() }),
                 "T" => if let Some(x) = &mut m.menu { x.text = g(1); },
-                "I" => if let Some(x) = &mut m.menu { x.rows.push(Row { id: g(1), label: g(2), off: g(3), inside: g(4).parse().unwrap_or(0), ring: None }); },
+                "I" => if let Some(x) = &mut m.menu { x.rows.push(Row { id: g(1), label: g(2), off: g(3), inside: g(4).parse().unwrap_or(0), ring: None, more: String::new(), pic: 0 }); },
+                "D" => if let Some(r) = m.menu.as_mut().and_then(|x| x.rows.last_mut()) { r.more = g(1); },
                 _ => {}
             }
         }
@@ -93,7 +107,7 @@ pub fn want(p: usize, who: usize, m: &Model, w: u32, h: u32) {
 }
 pub fn stop() { END.store(true, SeqCst); WAKE.notify_all(); }
 
-struct Pen { d: ID2D1RenderTarget, w: IDWriteFactory, k: f32, ps: bool }
+struct Pen { d: ID2D1RenderTarget, w: IDWriteFactory, i: IWICImagingFactory, k: f32, ps: bool }
 const fn c(r: u32, a: f32) -> D2D1_COLOR_F { D2D1_COLOR_F { r: (r >> 16 & 255) as f32 / 255.0, g: (r >> 8 & 255) as f32 / 255.0, b: (r & 255) as f32 / 255.0, a } }
 const PANEL: D2D1_COLOR_F = c(0x10161c, 0.80);
 const WHITE: D2D1_COLOR_F = c(0xf4f7f8, 1.0);
@@ -160,6 +174,16 @@ impl Pen {
         self.d.DrawTextLayout(Vector2 { X: (x - size * 1.5) * self.k, Y: (y - size * 1.5) * self.k }, &l, &self.brush(col)?, D2D1_DRAW_TEXT_OPTIONS_NONE);
         Ok(())
     }
+    /// the game's own picture of a thing; false if there is none
+    unsafe fn thing(&self, id: u64, x: f32, y: f32, size: f32) -> bool {
+        crate::thumb::with(&self.i, id, |(w, h, d)| {
+            let f = D2D1_PIXEL_FORMAT { format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
+            let Ok(b) = self.d.CreateBitmap(D2D_SIZE_U { width: *w, height: *h }, Some(d.as_ptr() as _), w * 4, &D2D1_BITMAP_PROPERTIES { pixelFormat: f, dpiX: 96.0, dpiY: 96.0 }) else { return false };
+            let k = self.k;
+            self.d.DrawBitmap(&b, Some(&D2D_RECT_F { left: x * k, top: y * k, right: (x + size) * k, bottom: (y + size) * k }), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+            true
+        }).unwrap_or(false)
+    }
     /// a round plate with an amount (0..1) running around it, from the top to the right
     unsafe fn ring(&self, x: f32, y: f32, size: f32, amount: f32, col: u32) -> Result<()> {
         let (k, r, thick) = (self.k, size / 2.0, size * 0.095);
@@ -212,7 +236,7 @@ unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
     if m.keys == 6 { return Ok(()) }
     if m.keys > 0 {
         // the game's own screen: only whose it is and the way back
-        let v: &[(&str, &str)] = match m.keys { 5 => &[("A", "Choose"), ("B", "Back")], 1 | 2 | 4 if m.modal => &[("A", "Choose"), ("B", "Back"), ("View", "Back to split screen")], 1 | 4 => &[("A", "Choose"), ("B", "Back to split screen")], 3 => &[("A", "Choose, place"), ("B", "Let go"), ("LB RB", "Turn"), ("LT RT", "Zoom"), ("View", "Back to split screen")], _ => &[("A", "Choose"), ("B", "Close"), ("LT RT", "Zoom"), ("View", "Back to split screen")] };
+        let v: &[(&str, &str)] = match m.keys { 5 => &[("A", "Choose"), ("B", "Back")], 1 | 2 | 4 if m.modal => &[("A", "Choose"), ("B", "Back"), ("View", "Back to your view")], 1 | 4 => &[("A", "Choose"), ("B", "Back to your view")], 3 => &[("A", "Choose, place"), ("B", "Let go"), ("LB RB", "Turn"), ("LT RT", "Zoom"), ("D-pad", "Turn view, floor"), ("View", "Back to your view")], _ => &[("A", "Choose"), ("B", "Close"), ("LT RT", "Zoom"), ("View", "Back to your view")] };
         let name = format!("Player {}", who + 1);
         let l = 100.0 + p.hints(v, 0.0, 0.0, false)?;
         // building has its tools at the top; living has its clock at the bottom and talks in the middle of the top
@@ -257,7 +281,7 @@ unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
         if rest.len() > 4 { p.text(&format!("+{}", rest.len() - 4), at + 2.0, yy + 6.0, 40.0, 14.0, true, WHITE)?; }
     }
     if m.help {
-        let v = [("A", "Do, walk"), ("B", "Cancel"), ("X", "Needs"), ("Y", "Menu"), ("LB RB", "Change Sim")];
+        let v = [("A", "Do, walk"), ("B", "Cancel"), ("X", "Needs"), ("Y", "Menu"), ("LB RB", "Change Sim"), ("D-pad", "Floor, walls")];
         let l = p.hints(&v, 0.0, 0.0, false)?;
         // right of the needs where there is room, above them where not
         let hx = w - 22.0 - l - 16.0;
@@ -320,9 +344,10 @@ unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
         p.block(bx + at, by + 1.0, 24.0, 24.0, 12.0, c(0xf4f7f8, 1.0))?;
         for i in 0..3 { p.block(bx + at + 7.0, by + 7.5 + i as f32 * 4.5, 10.0, 2.0, 1.0, c(0x10161c, 1.0))?; }
     }
+    if let Some(u) = m.menu.as_ref().filter(|u| u.by.is_some()) { pause(p, middle, u, m, w, h)?; }
     // --- the menu
     if let Some(u) = m.menu.as_ref().filter(|u| u.wheel) { wheel(p, own, u, m, w, h)?; }
-    if let Some(u) = m.menu.as_ref().filter(|u| !u.wheel) {
+    if let Some(u) = m.menu.as_ref().filter(|u| !u.wheel && u.by.is_none()) {
         const SHOW: usize = 9;
         let card = !u.sub[1].is_empty();
         let ask = !u.text.is_empty();
@@ -336,7 +361,9 @@ unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
         let no = if card { "Close" } else { "Back" };
         let (lw, ln) = (wide(word, 14.0, false)?, wide(no, 14.0, false)?);
         let mut need = wide(&u.title, 19.0, true)?.max(28.0 + lw + if ask { 0.0 } else { 18.0 + 28.0 + ln }) + 44.0;
-        for r in &u.rows { need = need.max(left + wide(&r.label, 16.0, true)? + if r.inside > 0 { 50.0 } else { 26.0 }); }
+        // rows only to read have nothing to choose
+        let act = !card || u.rows.get(m.at).is_some_and(|r| !r.id.starts_with('x'));
+        for r in &u.rows { need = need.max(left + wide(&r.more, 13.0, false)? + 26.0).max(left + wide(&r.label, 16.0, true)? + if r.inside > 0 { 50.0 } else { 26.0 }); }
         let mw = if ask { 430.0 } else { need.clamp(190.0, 400.0) };
         let tl = p.layout(&u.text, 16.0, false, mw - 44.0, 12.0)?;
         let mut tm = DWRITE_TEXT_METRICS::default();
@@ -357,18 +384,19 @@ unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
             }
             let col = if !r.off.is_empty() { c(0x7d8a92, 1.0) } else { WHITE };
             if let Some(g) = &r.ring {
-                p.ring(x + 18.0, yy + 5.0, 36.0, g.part as f32 / 100.0, 0x63d471)?;
+                p.ring(x + 18.0, yy + 5.0, 36.0, g.part.abs() as f32 / 100.0, if g.part < 0 { 0xf0776c } else { 0x63d471 })?;
                 if g.mid.starts_with('\u{e73e}') { p.sign(&g.mid, x + 36.0, yy + 23.0, 15.0, c(0x63d471, 1.0))?; }
                 else if !g.mid.is_empty() {
                     let size = match g.mid.chars().count() { 1 | 2 => 15.0, 3 => 12.0, _ => 10.0 };
                     let l = wide(&g.mid, size, true)?;
                     p.text(&g.mid, x + 36.0 - l / 2.0, yy + 23.0 - size * 0.68, l + 4.0, size, true, WHITE)?;
                 }
-            }
-            let t = p.layout(&r.label, 16.0, on, mw - left - if r.inside > 0 { 44.0 } else { 18.0 }, if card { 2.0 } else { 1.0 })?;
+            } else if card && (r.pic == 0 || !p.thing(r.pic, x + 15.0, yy + 2.0, 42.0)) { p.sign(icon(&r.id), x + 36.0, yy + 23.0, 20.0, WHITE)?; }
+            let t = p.layout(&r.label, 16.0, on, mw - left - if r.inside > 0 { 44.0 } else { 18.0 }, if card && r.more.is_empty() { 2.0 } else { 1.0 })?;
             let mut z = DWRITE_TEXT_METRICS::default();
             t.GetMetrics(&mut z)?;
-            p.d.DrawTextLayout(Vector2 { X: (x + left) * p.k, Y: (yy + rh / 2.0 - 1.0) * p.k - z.height / 2.0 }, &t, &p.brush(col)?, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            p.d.DrawTextLayout(Vector2 { X: (x + left) * p.k, Y: (yy + rh / 2.0 - if r.more.is_empty() { 1.0 } else { 9.0 }) * p.k - z.height / 2.0 }, &t, &p.brush(col)?, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            if !r.more.is_empty() { p.text(&r.more, x + left, yy + 25.0, mw - left - 14.0, 13.0, false, SOFT)?; }
             if r.inside > 0 { p.text("\u{203a}", x + mw - 32.0, yy + 3.0, 20.0, 22.0, true, SOFT)?; }
         }
         if u.rows.len() > n {
@@ -379,20 +407,47 @@ unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
         let yy = y + mh - 34.0;
         let why = u.rows.get(m.at).map_or("", |r| r.off.as_str());
         if why.is_empty() {
-            p.button("A", x + 22.0, yy, 0x7bd88f)?;
-            p.text(word, x + 50.0, yy + 0.5, lw + 6.0, 14.0, false, SOFT)?;
-            let bx = x + 50.0 + lw + 18.0;
+            if act {
+                p.button("A", x + 22.0, yy, 0x7bd88f)?;
+                p.text(word, x + 50.0, yy + 0.5, lw + 6.0, 14.0, false, SOFT)?;
+            }
+            let bx = if act { x + 50.0 + lw + 18.0 } else { x + 22.0 };
             if !ask { p.button("B", bx, yy, 0xf0776c)?; p.text(no, bx + 28.0, yy + 0.5, ln + 6.0, 14.0, false, SOFT)?; }
         } else { p.text(why, x + 22.0, yy, mw - 40.0, 14.0, false, c(0xf2c14e, 1.0))?; }
     }
+    Ok(())
+}
+/// The menu in the middle of the whole screen; with two players each half draws its part of it.
+unsafe fn pause(p: &Pen, middle: f32, u: &Menu, m: &Model, w: f32, h: f32) -> Result<()> {
+    let own = c(COLOR[u.by.unwrap_or(0)], 1.0);
+    let (mw, rh) = (380.0, 56.0);
+    let mh = 70.0 + u.rows.len() as f32 * rh + 58.0;
+    let (x, y) = (middle - mw / 2.0, (h - mh) / 2.0);
+    p.block(-2.0, -2.0, w + 4.0, h + 4.0, 0.0, c(0x05080a, 0.45))?;
+    p.block(x, y, mw, mh, 24.0, c(0x10161c, 0.95))?;
+    let l = p.width(&p.layout(&u.title, 24.0, true, mw, 1.0)?)?;
+    p.text(&u.title, middle - l / 2.0, y + 18.0, l + 6.0, 24.0, true, WHITE)?;
+    for (i, r) in u.rows.iter().enumerate() {
+        let (yy, on) = (y + 66.0 + i as f32 * rh, i == m.at);
+        if on { p.block(x + 14.0, yy, mw - 28.0, rh - 4.0, 14.0, own)?; }
+        let col = if on { c(0x0c1216, 1.0) } else { WHITE };
+        p.sign(icon(&r.id), x + 46.0, yy + rh / 2.0 - 2.0, 22.0, col)?;
+        p.text(&r.label, x + 78.0, yy + 12.0, mw - 100.0, 19.0, on, col)?;
+    }
+    let v = [("A", "Choose"), ("B", "Resume")];
+    let l = p.hints(&v, 0.0, 0.0, false)?;
+    p.hints(&v, middle - l / 2.0, y + mh - 42.0, true)?;
     Ok(())
 }
 /// What the sign of a choice in a wheel is.
 fn icon(id: &str) -> &'static str {
     match id {
         "nHunger" => NEEDS[0], "nEnergy" => NEEDS[1], "nBladder" => NEEDS[2], "nHygiene" => NEEDS[3], "nFun" => NEEDS[4], "nSocial" => NEEDS[5],
-        "kI" => "\u{1F392}", "kL" | "skills" => "\u{1F4C8}", "kJ" => "\u{1F4BC}", "kR" => "\u{1F465}", "kG" | "aims" => "\u{2B50}", "kY" => "\u{1F464}", "phone" => "\u{E8EA}",
-        "kM" => "\u{1F5FA}", "kF2" => "\u{1F528}", "kESC" => "\u{E713}", "leave" => "\u{1F6AA}", _ => "\u{E711}",
+        "skills" => "\u{1F4C8}", "aims" => "\u{2B50}", "kI" | "kL" | "kJ" | "kR" | "kG" | "kY" => "\u{E7F4}", "phone" => "\u{E8EA}",
+        "kM" => "\u{1F5FA}", "kF2" => "\u{1F528}", "k" => "\u{E7F4}", "kESC" => "\u{E713}", "resume" => "\u{E768}", "leave" => "\u{1F6AA}",
+        "bag" => "\u{1F392}", "career" | "xjob" => "\u{1F4BC}", "people" => "\u{1F465}", "about" => "\u{1F464}",
+        "xage" => "\u{1F382}", "xmood" => "\u{1F3AD}", "xtrait" => "\u{1F9E9}",
+        x if x.starts_with('o') => "\u{1F4E6}", _ => "\u{E711}",
     }
 }
 /// The sign of an action.
@@ -446,7 +501,7 @@ unsafe fn work() -> Result<()> {
         d.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         d.BeginDraw();
         d.Clear(None);
-        let used = f(&Pen { d: d.clone(), w: dw.clone(), k, ps })?;
+        let used = f(&Pen { d: d.clone(), w: dw.clone(), i: wic.clone(), k, ps })?;
         d.EndDraw(None, None)?;
         let mut data = vec![0u8; (w * h * 4) as usize];
         b.CopyPixels(std::ptr::null(), w * 4, &mut data)?;

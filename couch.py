@@ -87,6 +87,10 @@ class Couch:
         self.jump = ['', '']
         self.big = None               # a window only the game itself can show: its number and the player it is about
         self.lent = None              # the game's own screen belongs to one player: who, and the speed before
+        self.held = None              # the menu in the middle stops the clock: whose it is, and the speed before
+        self.view = [None, None]      # the floor a player chose to look at; None = that of the Sim
+        self.stood = [None, None]     # the floor their Sim was on
+        self.lift = ['', '']
         self.n = 0
         self.errors = 0
         self.seen = [struct.unpack_from('<I', self.m, ASK + p * ROOM)[0] for p in (0, 1)]
@@ -107,6 +111,7 @@ class Couch:
         z = services.current_zone_id()
         if z != self.zone:
             self.zone, self.menu, self.aim, self.asks, self.big = z, [None, None], [None, None], [None, None], None
+            self.held, self.view = None, [None, None]
             # they travelled from the map one of them had opened: what was put aside for that is put back here
             self.arrived, self.lent = (self.n, self.lent[1]) if self.lent else None, None
         have = self.household()
@@ -156,12 +161,14 @@ class Couch:
         for p in (0, 1):
             s = self.sim(p)
             if s is None:
+                self.view[p], self.stood[p], self.lift[p] = None, None, ''
                 # 2: the Sim is out, but the place is there to look at
                 at = self.middle()
                 struct.pack_into('<4fiI', self.m, 16 + p * 32, *((at.x, at.y, at.z, 0, 0, 2) if at else (0, 0, 0, 0, 0, 0)))
                 continue
             t, f = s.position, s.forward
-            struct.pack_into('<4fiI', self.m, 16 + p * 32, t.x, t.y, t.z, math.atan2(f.x, f.z), s.level, 1)
+            if s.level != self.stood[p] or s.level == self.view[p]: self.stood[p], self.view[p], self.lift[p] = s.level, None, ''
+            struct.pack_into('<4fiI', self.m, 16 + p * 32, t.x, t.y, t.z, math.atan2(f.x, f.z), self.level(p, s), 1)
             h = self.head(s)
             struct.pack_into('<3f', self.m, 128 + p * 16, h[0], h[1], h[2])
         self.n += 1
@@ -206,16 +213,46 @@ class Couch:
         struct.pack_into('<I', self.m, 8 + p * 4, n)            # read
         return t.split('\n')
 
+    # --- floors
+    def level(self, p, sim):
+        """the floor a player looks at"""
+        return sim.level if self.view[p] is None else self.view[p]
+    def height(self, sim, level):
+        """how high that floor lies where the Sim is"""
+        y = sim.position.y
+        if level == sim.level: return y
+        import routing, terrain
+        usual = 3.0 * (level - sim.level)
+        try: h = terrain.get_terrain_height(sim.position.x, sim.position.z, routing.SurfaceIdentifier(services.current_zone_id(), level, routing.SurfaceType.SURFACETYPE_WORLD)) - y
+        except Exception: h = usual
+        # (where the floor has a hole, the ground is what comes back)
+        return y + (h if 0.5 < h / usual < 2 else usual)
+    def floor(self, p, by):
+        """a player looks one floor up or down; 0 = back to the Sim's"""
+        sim = self.sim(p)
+        if sim is None: return
+        now = self.level(p, sim)
+        if by:
+            have = {sim.level, 0} | {getattr(o, 'level', 0) for o in list(services.object_manager().values()) if not o.is_hidden() and o.is_on_active_lot()}
+            to = now + by
+            if not max(-4, min(have)) <= to <= min(5, max(have)): return self.tell(p, 'This is the top floor' if by > 0 else 'This is the lowest floor')
+            self.tell(p, 'Floor %d' % (to + 1) if to >= 0 else 'Basement' if min(have) == -1 else 'Basement %d' % -to)
+        else: to = sim.level
+        self.view[p] = None if to == sim.level else to
+        self.lift[p] = '' if self.view[p] is None else 'F\t%f' % (self.height(sim, to) - sim.position.y)
+        self.aim[p], self.hover[p] = None, ''
+
     # --- pointing at things
-    def ground(self, sim, a, d):
-        """where the pointer's line meets the floor the Sim is on"""
-        import terrain
-        y, p = sim.position.y, None
+    def ground(self, sim, a, d, level):
+        """where the pointer's line meets the floor the player looks at"""
+        import terrain, routing
+        y, p = self.height(sim, level), None
+        s = sim.routing_surface if level == sim.level else routing.SurfaceIdentifier(services.current_zone_id(), level, routing.SurfaceType.SURFACETYPE_WORLD)
         for _ in range(4):
             if d[1] > -0.02: return None
             t = (y - a[1]) / d[1]
             p = (a[0] + d[0] * t, y, a[2] + d[2] * t)
-            try: y = terrain.get_terrain_height(p[0], p[2], sim.routing_surface)
+            try: y = terrain.get_terrain_height(p[0], p[2], s)
             except Exception: break
         return p
     def pointed(self, p, w):
@@ -225,11 +262,12 @@ class Couch:
         if sim is None: return None, None
         v = [float(x) for x in w[:6]]
         a, d = v[:3], v[3:]
-        floor = self.ground(sim, a, d)
+        level = self.level(p, sim)
+        floor = self.ground(sim, a, d, level)
         if floor is None: return None, None
         near = []
-        for o in services.object_manager().values():
-            if o.is_hidden() or not o.visible_to_client: continue
+        for o in list(services.object_manager().values()):
+            if o.is_hidden() or not o.visible_to_client or getattr(o, 'level', level) > level: continue     # (floors above are not shown)
             q = o.position
             if q is None: continue
             # nearest pass of the line to the upright middle of the thing
@@ -271,7 +309,7 @@ class Couch:
     def helper(self, p):
         """while a player's Sim is away someone at home stands in for looking and pointing"""
         return self.sim(1 - p) or next(iter(self.household()), None)
-    def open(self, p, o, floor, phone=False):
+    def open(self, p, o, floor, phone=False, person=None):
         import server_commands.interaction_commands as ic
         import sims4.math, routing, objects.terrain
         from interactions.choices import ChoiceMenu
@@ -286,15 +324,22 @@ class Couch:
             x = c.create_interaction_context(sim)
             menu.add_potential_aops(sim, x, list(sim.potential_phone_interactions(x)), None)
             target, title = sim, 'Phone'
+        elif person is not None:
+            # what the game offers for somebody in the list of people one knows
+            x = c.create_interaction_context(sim, target_sim_id=person.sim_id)
+            there = services.object_manager().get(person.sim_id) or sim
+            menu.add_potential_aops(person, x, [a for a in sim.potential_relation_panel_interactions(there, x, picked_item_ids={person.sim_id})
+                                                if not any(k in a.affordance.__name__ for k in ('Camera', 'Profile', 'HideRelationship'))], None)
+            target, title = sim, person.first_name
         else:
             place = sims4.math.Vector3(*floor)
-            surface = routing.SurfaceIdentifier(zone, sim.level, routing.SurfaceType.SURFACETYPE_WORLD)
+            surface = routing.SurfaceIdentifier(zone, self.level(p, sim), routing.SurfaceType.SURFACETYPE_WORLD)
             point = objects.terrain.TerrainPoint(sims4.math.Location(sims4.math.Transform(place), surface))
             target = o if o is not None else point
             kind = PickType.PICK_TERRAIN if o is None else PickType.PICK_SIM if o.is_sim else PickType.PICK_OBJECT
-            for t in ([o, point] if o is not None and not o.is_sim else [target]):
+            for t in ([o, point] if o is not None and not o.is_sim and not o.is_in_inventory() else [target]):
                 s = t.routing_surface or surface
-                pick = PickInfo(pick_type=kind, target=t, location=place, routing_surface=s, lot_id=services.active_lot_id() or 0, level=sim.level, alt=False, control=False, shift=False)
+                pick = PickInfo(pick_type=kind, target=t, location=place, routing_surface=s, lot_id=services.active_lot_id() or 0, level=self.level(p, sim), alt=False, control=False, shift=False)
                 x = c.create_interaction_context(sim, pick=pick, shift_held=False)
                 menu.add_potential_aops(t, x, list(t.potential_interactions(x)), None)
             title = self.name(o) if o is not None else 'Here'
@@ -346,7 +391,7 @@ class Couch:
     def order(self, p, w):
         k, w = w[0], w[1:]
         sim = self.sim(p)
-        if sim is None and k not in ('next', 'speed', 'quick', 'pick', 'back', 'cancel', 'stop', 'hover', 'open', 'jump', 'game', 'done', 'wheel') and not (k == 'pick' and self.asks[p]): return
+        if sim is None and k not in ('next', 'speed', 'quick', 'pick', 'back', 'cancel', 'stop', 'hover', 'open', 'jump', 'game', 'done', 'wheel', 'menu') and not (k == 'pick' and self.asks[p]): return
         if k == 'hover':
             o, floor = self.pointed(p, w)
             self.aim[p] = o
@@ -361,6 +406,8 @@ class Couch:
         elif k == 'game': self.lend(p)
         elif k == 'done': self.unlend()
         elif k == 'wheel': self.wheel(p)
+        elif k == 'menu': self.pause(p)
+        elif k == 'floor': self.floor(p, int(w[0]))
         elif k == 'jump': self.leap(p, [float(x) for x in w])
         elif k == 'quick': self.quick(p)
         elif k == 'stop' and sim is not None:
@@ -377,10 +424,26 @@ class Couch:
                 if sim is None:
                     return self.keep(p, (self.SAY[i[1:]], i[1:]))
                 return self.solve(p, sim, i[1:])
-            if i == 'leave': self.menu[p] = None; return
+            if i in ('leave', 'resume'): self.menu[p] = None; return
             if i == 'stop': self.menu[p] = None; return self.order(p, ['stop'])
             if i == 'phone': return self.open(p, None, None, True)
-            if i in ('aims', 'skills'): return getattr(self, i)(p)
+            if i in self.CARDS: return getattr(self, i)(p)
+            if i[0] == 'x': return                              # only to read
+            if i[0] == 'o':
+                o = services.inventory_manager().get(int(i[1:]))
+                if o is None: return
+                self.menu[p] = None
+                at = sim.position
+                return self.open(p, o, (at.x, at.y, at.z))
+            if i[0] == 'r':
+                x = services.sim_info_manager().get(int(i[1:]))
+                if x is None: return
+                if sim is None: return self.tell(p, 'Your Sim is out')
+                self.menu[p] = None
+                there = x.get_sim_instance()
+                if there is None: return self.open(p, None, None, person=x)
+                at = there.position
+                return self.open(p, there, (at.x, at.y, at.z))
             if i[0] == 'f':
                 name = next((r[0] for r in m['rows'] if r[1] == i), '')
                 m['path'].append((int(i[1:]), name)); self.page(p)
@@ -423,7 +486,8 @@ class Couch:
         """the game's own screen opens for one player: it shows their Sim, and the clock waits for the other player"""
         from clock import ClockSpeedMode as S, GameSpeedChangeSource as W
         g, c, sim = services.game_clock_service(), services.client_manager().get_first_client(), self.sim(p)
-        if self.lent is None: self.lent = (p, g.clock_speed, c.active_sim_info.sim_id if c.active_sim_info else 0)
+        if self.lent is None: self.lent = (p, self.held[1] if self.held else g.clock_speed, c.active_sim_info.sim_id if c.active_sim_info else 0)
+        self.held = None
         g.set_clock_speed(S.PAUSED, source=W.GAMEPLAY)
         # building begins at the house, also when the Sim stands in the street
         self.look = self.n if build else None
@@ -448,11 +512,30 @@ class Couch:
         (_, speed, was), self.lent = self.lent, None
         services.game_clock_service().set_clock_speed(speed, source=W.GAMEPLAY)
         if self.sims[0] or was: services.client_manager().get_first_client().set_active_sim_by_id(self.sims[0] or was)
+    def pause(self, p):
+        """the menu in the middle of the screen: what the game has in its upper right corner; the clock waits"""
+        from clock import ClockSpeedMode as S, GameSpeedChangeSource as W
+        if self.menu[p] and self.menu[p].get('pause'): self.menu[p] = None; return
+        if self.held or self.lent: return
+        g = services.game_clock_service()
+        self.held = (p, g.clock_speed)
+        g.set_clock_speed(S.PAUSED, source=W.GAMEPLAY)
+        self.round(p, 'Paused', [['Resume', 'resume'], ['Build and buy', 'kF2'], ['Map', 'kM'], ['Full game screen', 'k'], ['Save, options and exit', 'kESC']])
+        self.menu[p]['pause'] = True
+        self.menu[p]['text'][1] = 'P\t%d' % p
+    def resumed(self):
+        """the menu in the middle is gone: the clock runs as before"""
+        if self.held is None or self.menu[self.held[0]] and self.menu[self.held[0]].get('pause'): return
+        from clock import ClockSpeedMode as S, GameSpeedChangeSource as W
+        (_, speed), self.held = self.held, None
+        g = services.game_clock_service()
+        if g.clock_speed == S.PAUSED: g.set_clock_speed(speed, source=W.GAMEPLAY)
+    CARDS = ('aims', 'skills', 'bag', 'about', 'people', 'career')
     def wheel(self, p):
         """everything the game has screens for; the letters are the game's own keys"""
         i = self.info(p)
-        rows = [['Inventory', 'kI'], ['Skills', 'skills'], ['Career', 'kJ'], ['Relationships', 'kR'], ['Aspiration', 'aims'], ['About ' + i.first_name if i else 'About', 'kY'],
-                ['Phone', 'phone'], ['Map', 'kM'], ['Build and buy', 'kF2'], ['Game menu', 'kESC']] + ([['Leave the game', 'leave']] if p == 1 else [])
+        rows = [['Inventory', 'bag'], ['Skills', 'skills'], ['Career', 'career'], ['Relationships', 'people'], ['Aspiration', 'aims'], ['About ' + i.first_name if i else 'About', 'about'],
+                ['Phone', 'phone'], ['Map', 'kM'], ['Build and buy', 'kF2']] + ([['Leave the game', 'leave']] if p == 1 else [])
         self.round(p, i.first_name if i else '', rows)
     def goals(self, i):
         """the step of the aspiration a Sim is at: [done, count, target, text] of every goal"""
@@ -471,11 +554,11 @@ class Couch:
         a = i.primary_aspiration
         steps = [k for k, v in a.aspirations.items() if v is m] if a is not None and hasattr(a.aspirations, 'items') else []
         name = self.words.say(m.display_name)
-        text = ['M\t' + (self.words.say(a.display_text) if a is not None else name), 'U\t%s\tRewards \u00b7 %s' % ('Step %d of %d' % (int(steps[0]), len(a.aspirations)) if steps else name, format(int(i.get_satisfaction_points()), ','))]
+        text = ['M\t' + (self.words.say(a.display_text) if a is not None else name), 'U\t%s \u00b7 %s points\tOpen' % ('Step %d of %d' % (int(steps[0]), len(a.aspirations)) if steps else name, format(int(i.get_satisfaction_points()), ','))]
         for done, c, n, t, money, _ in goals:
             c = int(max(c, 0))
-            text += ['I\tkG\t%s\t\t0' % t, 'O\t%d\t\t%s' % (100 if done else 100 * c / n if n else 0, '\ue73e' if done else '' if n <= 1 else c if c < 1000 else '%dk' % (c // 1000))]
-        self.card(p, 'aims', text)
+            text += ['I\tx\t%s\t\t0' % t, 'O\t%d\t\t%s' % (100 if done else 100 * c / n if n else 0, '\ue73e' if done else '' if n <= 1 else c if c < 1000 else '%dk' % (c // 1000))]
+        self.card(p, 'aims', text, 'kG')
     def skills(self, p):
         """the level of every skill the Sim has practised, and how far the next one is"""
         i = self.info(p)
@@ -487,11 +570,101 @@ class Couch:
             a, b = (0, 1) if top else (s.get_skill_value_for_level(n), s.get_skill_value_for_level(n + 1))
             got.append((-n, self.words.say(s.stat_name), 100 if top else max(0, min(99, 100 * (v - a) / (b - a))) if b > a else 0, top))
         if not got: self.menu[p] = None; return self.tell(p, '%s has no skills yet' % (i.first_name if i else 'Nobody'))
-        text = ['M\t%s’s skills' % i.first_name, 'U\t\tDetails']
-        for n, name, part, top in sorted(got): text += ['I\tkL\t%s\t\t0' % name, 'O\t%d\t\t%d' % (part, -n)]
-        self.card(p, 'skills', text)
-    def card(self, p, kind, text):
-        """rows with a ring; every one leads to the game's own page about it"""
+        text = ['M\t%s’s skills' % i.first_name, 'U\t\tOpen']
+        for n, name, part, top in sorted(got): text += ['I\tx\t%s\t\t0' % name, 'O\t%d\t\t%d' % (part, -n)]
+        self.card(p, 'skills', text, 'kL')
+    def bag(self, p):
+        """what the Sim carries; choosing something shows what can be done with it"""
+        sim = self.sim(p)
+        if sim is None: self.menu[p] = None; return self.tell(p, 'The bag is with your Sim')
+        got = {}
+        for o in sim.inventory_component.visible_storage:
+            n = self.name(o)
+            try: many = o.stack_count()
+            except Exception: many = 1
+            a = got.setdefault(n, [0, o.id, o.definition.id]); a[0] += many
+        if not got: self.menu[p] = None; return self.tell(p, '%s carries nothing' % sim.sim_info.first_name)
+        text = ['M\t%s\u2019s inventory' % sim.sim_info.first_name, 'U\t\tUse']
+        for n, (many, i, d) in sorted(got.items(), key=lambda x: x[0].lower()): text += ['I\to%d\t%s\t\t0' % (i, n + (' \u00d7%d' % many if many > 1 else '')), 'E\t%d' % d]
+        self.card(p, 'bag', text, 'kI')
+    AGES = {'BABY': 'Newborn', 'YOUNGADULT': 'Young adult'}
+    def about(self, p):
+        """age, mood and character"""
+        i = self.info(p)
+        if i is None: self.menu[p] = None; return
+        text = ['M\t%s %s' % (i.first_name, i.last_name), 'U\t\tOpen']
+        age = self.AGES.get(i.age.name, i.age.name.capitalize())
+        try: left = int(math.ceil(i.days_until_ready_to_age())) if i.can_age_up() else None
+        except Exception: left = None
+        text += ['I\txage\t%s\t\t0' % age] + (['D\t' + ('Birthday any day now' if left <= 0 else 'Next birthday in %d day%s' % (left, '' if left == 1 else 's'))] if left is not None else [])
+        sim = self.sim(p)
+        if sim is not None:
+            m = sim.get_mood()
+            try: m = self.words.say(m.mood_names[0]() if m.mood_names else None)
+            except Exception: m = ''
+            if m: text += ['I\txmood\t%s\t\t0' % m, 'D\tMood']
+        for t in i.trait_tracker.personality_traits:
+            n = self.words.say(t.display_name(i))
+            if n: text += ['I\txtrait\t%s\t\t0' % n]
+        self.card(p, 'about', text, 'kY')
+    def people(self, p):
+        """everybody the Sim knows, closest first; choosing one shows what can be done"""
+        import sims4.resources
+        i = self.info(p)
+        if i is None: self.menu[p] = None; return
+        s, all_ = services.relationship_service(), services.sim_info_manager()
+        love = services.get_instance_manager(sims4.resources.Types.STATISTIC).get(16651)      # the game's romance bar
+        got = []
+        for k in s.target_sim_gen(i.sim_id):
+            x = all_.get(k)
+            if x is None: continue
+            f = int(round(s.get_relationship_score(i.sim_id, k)))
+            l = int(round(s.get_relationship_score(i.sim_id, k, track=love))) if love is not None else 0
+            bits = [self.words.say(b.display_name(i, x) if callable(b.display_name) else b.display_name) for b in s.get_depth_sorted_rel_bit_list(i.sim_id, k) if b.visible and b.display_name]
+            bits = [b for b in bits if b][:1 if l else 2]
+            at = x.get_sim_instance()
+            say = ' \u00b7 '.join((['Here now'] if at is not None else []) + bits + (['Romance %d' % l] if l else []))
+            got.append((-max(abs(f), abs(l)), '%s %s' % (x.first_name, x.last_name), k, f, say))
+        if not got: self.menu[p] = None; return self.tell(p, '%s doesn\u2019t know anybody yet' % i.first_name)
+        text = ['M\tPeople %s knows' % i.first_name, 'U\t\tChoose']
+        for _, n, k, f, say in sorted(got)[:60]: text += ['I\tr%d\t%s\t\t0' % (k, n), 'O\t%d\t\t%d' % (f, f)] + (['D\t' + say] if say else [])
+        self.card(p, 'people', text, 'kR')
+    DAYS = ('Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday')
+    def career(self, p):
+        """work and school: how it goes, when it starts, and what helps"""
+        i = self.info(p)
+        if i is None: self.menu[p] = None; return
+        text = ['M\t%s\u2019s career' % i.first_name, 'U\t\tOpen']
+        t = i.aspiration_tracker
+        for c in i.careers.values():
+            level = c.current_level_tuning
+            title = self.words.say(level.get_title(i)) or self.words.say(c.current_track_tuning.get_career_name(i))
+            if not title: continue
+            text.append('I\txjob\t%s\t\t0' % title)
+            try: text.append('O\t%d\t\t%d' % (max(0, min(100, (c.work_performance + 100) / 2 if c.work_performance < 0 else c.work_performance)), c.user_level))
+            except Exception: pass
+            say = []
+            try: pay = c.get_hourly_pay()
+            except Exception: pay = 0
+            if pay: say.append('\u00a7%d an hour' % pay)
+            if c.currently_at_work: say.append('There now')
+            else:
+                try:
+                    a = c.get_next_work_time()[1]
+                    h = a.hour()
+                    if a.absolute_ticks() > services.time_service().sim_now.absolute_ticks(): say.append('Next: %s %d%s' % (self.DAYS[int(a.day())], h % 12 or 12, ':%02d' % a.minute() * bool(a.minute()) + (' AM' if h < 12 else ' PM')))
+                except Exception: pass
+            if say: text.append('D\t' + ' \u00b7 '.join(say))
+            goals = level.get_aspiration()
+            for o in (t.get_objectives(goals) if goals is not None and t is not None else ()):
+                n, have, done = o.goal_value(), t.get_objective_count(o) or 0, t.objective_completed(o)
+                say = self.words.say(o.display_text(i, n))
+                if say: text += ['I\tx\t%s\t\t0' % say, 'O\t%d\t\t%s' % (100 if done else max(0, min(100, 100 * have / n)) if n else 0, '\ue73e' if done else '' if n <= 1 else int(have))]
+        if len(text) == 2: text.append('I\txjob\tNo job yet\t\t0')
+        self.card(p, 'career', text, 'kJ')
+    def card(self, p, kind, text, page):
+        """a list in the player's own half while time runs on; only the last row leads to the game's own page, which stops the clock"""
+        text = text + ['I\t%s\tFull page\t\t0' % page, 'D\tPauses the game']
         rows = [[l.split('\t')[2], l.split('\t')[1], 0, '', 0] for l in text if l[0] == 'I']
         self.menu[p] = {'title': '', 'path': [], 'rows': rows, 'items': [], 'sim': self.sim(p), 'n': self.n, 'card': kind, 'text': text}
     def reached(self):
@@ -524,7 +697,7 @@ class Couch:
         R, U, B, E = w[6:9], w[9:12], w[12:15], w[15:18]
         sim, best, keep = self.sim(p) or self.helper(p), None, None
         if sim is None: return
-        for o in services.object_manager().values():
+        for o in list(services.object_manager().values()):
             if o is self.aim[p] or o.is_hidden() or not o.visible_to_client or o.position is None or abs(o.position.y - sim.position.y) > 2.2: continue
             q = o.position
             r = (q.x - E[0], q.y + (1.0 if o.is_sim else 0.35) - E[1], q.z - E[2])
@@ -635,7 +808,7 @@ class Couch:
     def status(self, p):
         sim = self.sim(p)
         g, t = services.game_clock_service(), services.time_service().sim_now
-        zone = 'Z\t%d\t%d\t%d\n' % (services.current_zone_id() & 0x7fffffff, len(services.active_household().name), self.modal())
+        zone = 'Z\t%d\t%d\t%d\t%d\n' % (services.current_zone_id() & 0x7fffffff, len(services.active_household().name), self.modal(), services.current_zone().is_in_build_buy)
         clock_ = zone + 'C\t%d\t%d\t%d\t%d\t%d' % (t.hour(), t.minute(), int(t.day()), int(g.clock_speed), services.active_household().funds.money)
         if sim is None: return self.away(p) + '\n' + clock_
         v = {}
@@ -694,6 +867,7 @@ class Couch:
         for p in (0, 1):
             for l in self.asked(p):
                 if l: self.order(p, l.split('\t'))
+        self.resumed()
         if self.n % 8 == 0: self.dialogs()
         if self.n % 40 == 9: self.back()
         if self.n % 8 == 2: self.house_view()
@@ -703,6 +877,7 @@ class Couch:
             a = self.aim[p]
             if a is not None and a.position is not None: t.append('A\t%f\t%f\t%f' % (a.position.x, a.position.y + (1.0 if a.is_sim else 0.35), a.position.z))
             if self.jump[p]: t.append(self.jump[p])
+            if self.lift[p]: t.append(self.lift[p])
             if self.big is not None: t.append('G\t%d' % self.big[1])
             if self.note[p][1] > time.time(): t.append('N\t' + self.note[p][0])
             if self.asks[p] and self.asks[p][2]: t.append(self.asks[p][1])

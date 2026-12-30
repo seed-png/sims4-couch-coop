@@ -4,13 +4,14 @@
 
 Split-screen for two players on one PC, in one running game, each with their own controller and their own Sim.
 
-**Status: early test version.** It was tested on one PC (Ryzen 7 7800X3D, Radeon RX 7900 GRE, 32 GB RAM) with the Steam version of The Sims 4, 1.130.87.1020, at 2560x1440 and with **simulated** Xbox and PlayStation 4 controllers. Nobody has reported on real controllers yet, so please tell us how it goes.
+**Status: early test version.** It was tested on one PC (Ryzen 7 7800X3D, Radeon RX 7900 GRE, 32 GB RAM) with the Steam version of The Sims 4, 1.130.87.1020, at 2560x1440. It has been played with real controllers on a TV; the menus that are new in 0.2.0 were tested in the game with simulated controllers. Tell us how it goes for you.
 
 ![Two players in one house](docs/split.jpg)
 
 | | |
 |---|---|
 | ![The wheel menu](docs/wheel.jpg) | ![Skills](docs/skills.jpg) |
+| ![Inventory and relationships while the game runs](docs/cards.jpg) | ![The pause menu](docs/pause.jpg) |
 | ![One player downstairs, one upstairs](docs/floors.jpg) | |
 
 ## What it does
@@ -18,14 +19,16 @@ Split-screen for two players on one PC, in one running game, each with their own
 - Left half for player 1, right half for player 2. Each half has its own camera, follows its own Sim and shows the floor that Sim is on.
 - Point and click with the left stick, as you would with a mouse.
 - Each player sees their Sim's needs, mood and action queue, and gets their own menus and questions from the game.
-- Both players can open everything else the game has: inventory, career, relationships, travel map, phone, build and buy. Those open on the whole screen for the player who asked, only that player's controller works in them, and the game waits meanwhile.
+- Inventory, skills, career, relationships, aspiration, traits and phone open in your own half while the game keeps running. Use an item, or call or invite somebody, right from there.
+- Build and buy, the travel map and the game's full pages use the whole screen. Only the controller of the player who asked works in them, and the game waits meanwhile.
+- Look at another floor or change the walls without pausing.
 - Two players can never have the same Sim. If your Sim leaves for work, they stay yours: plan what they do when they are back, or switch to a Sim who is free.
 - Alone? With one controller the mod gives you the whole screen.
 
 ## What you need
 
 - The Sims 4 on Windows, bought and installed normally, and up to date
-- One or two controllers: Xbox or PlayStation
+- Two controllers for two players: Xbox or PlayStation. Keyboard and mouse for player 1 is not possible yet
 - A household with at least two Sims
 
 ## Setup
@@ -55,7 +58,7 @@ ProxyLibrary=couchcoop-reshade.dll
 
 Color effects work on both halves, and our menus stay clear of them. Leave out effects that mix several frames, such as motion blur or temporal smoothing (TAA): they blend the two players' views into each other. Effects that use depth, such as background blur, are not tested. We tested with ReShade 6.9.1 on Steam.
 
-**Sitting on the couch?** Make the game's own menus larger: Game Options > Accessibility > UI Scale.
+**Sitting on the couch?** Make the game's own menus larger: Game Options > Accessibility > UI Scale. That also makes the build and buy catalog much easier to use with a controller.
 
 **To remove it:** close the game and delete the two files from `Game\Bin`. The folder `SimsCouch` in your user folder holds a log and a list of texts from your game; you can delete that too.
 
@@ -70,18 +73,19 @@ The signs on the screen change to the PlayStation ones by themselves.
 | Xbox | PlayStation | What it does |
 |---|---|---|
 | Left stick | Left stick | Move the pointer |
-| D-pad | D-pad | Jump to the next thing in that direction |
+| D-pad up / down | D-pad up / down | Look at the floor above or below, only in your half |
+| D-pad left / right | D-pad left / right | Walls down or up, for both players |
 | A | ✕ | Use what you point at, or walk there. Hold it on the floor for the menu of that spot |
 | B | ○ | Take back the last order. Hold it to stop everything |
 | X | □ | Needs wheel: pick one and your Sim takes care of it |
-| Y | △ | Main wheel: inventory, skills, career, relationships, aspiration, phone, map, build and buy, game menu |
+| Y | △ | Main wheel: inventory, skills, career, relationships, aspiration, about your Sim, phone, map, build and buy |
 | LB / RB | L1 / R1 | Change to another free Sim |
 | Right stick | Right stick | Turn and tilt the view |
 | LT / RT | L2 / R2 | Zoom |
-| Right stick press | Right stick press | Back to your Sim |
+| Right stick press | Right stick press | Back to your Sim and their floor |
 | Left stick press | Left stick press | Next game speed (or point at a speed button at the top and press A / ✕) |
 | Menu | Options | Join, pause |
-| View | Share | The game's own screen, and back again |
+| View | Share | Pause menu: resume, build and buy, map, full game screen, save, options and exit |
 
 In a wheel, point with the left stick or step with the D-pad. A picks, B closes.
 
@@ -95,7 +99,9 @@ Player 2 leaves with the last entry of the main wheel. A player whose controller
 | A | ✕ | Click. Hold to drag |
 | X | □ | Right click |
 | B | ○ | Close the window, or let go of what you carry |
-| LB / RB | L1 / R1 | Turn |
+| D-pad left / right | D-pad left / right | Turn the view |
+| D-pad up / down | D-pad up / down | Floor up or down |
+| LB / RB | L1 / R1 | Turn what you carry, or the view |
 | Right stick | Right stick | Move the view |
 | LT / RT | L2 / R2 | Zoom |
 | View | Share | Back to the split screen |
@@ -106,7 +112,7 @@ Player 2 leaves with the last entry of the main wheel. A player whose controller
 - Build and buy, the map and the game's other pages use the whole screen, one player at a time.
 - After an update of The Sims 4 the split may not work until the mod is updated. The game then runs as usual and says so once.
 - While the players are on different floors the game runs slower: about 108 instead of 185 pictures a second on the test PC, shared by both halves.
-- Untested: the EA app version, other game versions, basements, long evenings, laptops and slower PCs.
+- Untested: expansion and other packs (their items may show a plain box instead of a picture), the EA app version, other game versions, basements, long evenings, laptops and slower PCs.
 - The older DirectX 9 version of the game doesn't work with it.
 
 ## If something goes wrong
