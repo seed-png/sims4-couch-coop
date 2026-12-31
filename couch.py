@@ -149,8 +149,9 @@ class Couch:
         if self.arrived and self.sims[0] and c and services.current_zone().is_zone_running:
             if c.active_sim is None or c.active_sim.sim_id != self.sims[0]: c.set_active_sim_by_id(self.sims[0])
             if self.n - self.arrived[0] > 20:
-                from clock import GameSpeedChangeSource as W
-                services.game_clock_service().set_clock_speed(self.arrived[1], source=W.GAMEPLAY)
+                from clock import ClockSpeedMode as S, GameSpeedChangeSource as W
+                # (the trip itself stops the clock, sometimes before that was noted: whoever arrives finds it running, as in the game)
+                services.game_clock_service().set_clock_speed(S.NORMAL if self.arrived[1] == S.PAUSED else self.arrived[1], source=W.GAMEPLAY)
                 self.arrived = None
 
     # --- the shared page
