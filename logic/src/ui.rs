@@ -352,7 +352,7 @@ unsafe fn play(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
     }
     // the line between the halves
     if m.two { p.block(if who == 0 { w - 1.5 } else { -1.5 }, if m.tale[0].is_empty() { 46.0 } else { 104.0 }, 3.0, h, 0.0, c(0x0b0f13, 1.0))?; }
-    let taken = if m.menu.as_ref().is_some_and(|u| !u.text.is_empty()) { 0.0 } else { goals(p, who, m, w)? };
+    let taken = goals(p, who, m, w)?;
     // --- time and money
     let [hh, mm, day, speed, money] = m.clock;
     let t = format!("{} {}:{:02} {}", DAYS[day.rem_euclid(7) as usize], (hh + 11) % 12 + 1, mm, if hh < 12 { "AM" } else { "PM" });
@@ -512,6 +512,8 @@ unsafe fn goals(p: &Pen, who: usize, m: &Model, w: f32) -> Result<f32> {
         p.text(a, x + pad + from, 58.0, l + 6.0, 15.0, true, one.map_or(WHITE, ink))?;
         p.text(&b, x + pad + from, 79.0, l + 6.0, 13.0, false, SOFT)?;
     }
+    // a message takes the place of the own goals; what both share stays whole across the line
+    if m.menu.as_ref().is_some_and(|u| !u.text.is_empty()) { return Ok(0.0) }
     let mine: Vec<&Goal> = m.goals.iter().filter(|g| !(m.two && g.shared) && !(m.bare && g.part < 0)).collect();
     if m.two && mine.is_empty() { return Ok(0.0) }
     let head = if m.two { 8.0 } else { 58.0 };
