@@ -501,11 +501,11 @@ fn icon(id: &str) -> &'static str {
         "nHunger" => NEEDS[0], "nEnergy" => NEEDS[1], "nBladder" => NEEDS[2], "nHygiene" => NEEDS[3], "nFun" => NEEDS[4], "nSocial" => NEEDS[5],
         "skills" => "\u{1F4C8}", "aims" => "\u{2B50}", "kI" | "kL" | "kJ" | "kR" | "kG" | "kY" => "\u{E7F4}", "phone" => "\u{E8EA}",
         "kM" => "\u{1F5FA}", "kF2" => "\u{1F528}", "k" => "\u{E7F4}", "kESC" => "\u{E713}", "resume" => "\u{E768}", "leave" => "\u{1F6AA}",
-        "bag" => "\u{1F392}", "career" | "xjob" => "\u{1F4BC}", "people" => "\u{1F465}", "simology" => "\u{1F464}",
+        "bag" => "\u{1F392}", "career" | "xjob" => "\u{1F4BC}", "people" => "\u{1F465}", "simology" => "\u{1F464}", "tale" => "\u{1F4D6}",
         "groups" | "gstart" => "\u{1F91D}", "gend" => "\u{1F44B}", "business" | "xbiz" => "\u{1F3EA}", "xrank" => "\u{2B50}", "xcash" => "\u{1F4B0}", "xpeople" => "\u{1F465}",
         "xlike" => "\u{1F44D}", "xnot" => "\u{1F44E}", "xplus" => "\u{2728}", "xfear" => "\u{1F628}",
         "xage" => "\u{1F382}", "xmood" => "\u{1F3AD}", "xtrait" => "\u{1F9E9}",
-        x if x.starts_with('o') => "\u{1F4E6}", x if x.starts_with('r') => "\u{1F464}", x if x.starts_with("gc") => "\u{1F91D}", x if x.starts_with("b+") => "\u{1F513}", x if x.starts_with("b-") => "\u{1F512}", _ => "\u{E711}",
+        x if x.starts_with('o') => "\u{1F4E6}", x if x.starts_with('r') => "\u{1F464}", x if x == "gl:1" => "\u{1F464}", x if x == "gl:2" => "\u{1F465}", x if x.starts_with("gl:") => "\u{1F695}", x if x.starts_with("gc") => "\u{1F91D}", x if x.starts_with("b+") => "\u{1F513}", x if x.starts_with("b-") => "\u{1F512}", _ => "\u{E711}",
     }
 }
 /// The sign of an action.
