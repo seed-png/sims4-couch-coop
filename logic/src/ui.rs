@@ -48,7 +48,7 @@ pub struct Model { pub name: String, pub mood: String, pub needs: [i32; 6], pub 
     pub ps: bool,
     /// this player has keyboard and mouse; the first row a list shows then (the mouse must not push it along)
     pub desk: bool, pub top: usize,
-    /// asks who holds the only controller: the marked answer, and whether it is a PlayStation one; `bare`: nothing else is drawn
+    /// asks who holds the only controller: the marked answer, and whether it is a PlayStation one; `bare`: nothing else is drawn but a story's goals
     pub ask: Option<(usize, bool)>, pub bare: bool,
     /// how much higher the floor lies that is looked at than the Sim's
     pub lift: f32,
@@ -262,7 +262,7 @@ impl Pen {
 const NEEDS: [&str; 6] = ["\u{1F374}", "\u{26A1}", "\u{1F6BD}", "\u{1F6BF}", "\u{1F3AE}", "\u{1F4AC}"];
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 unsafe fn panels(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
-    if !m.bare { play(p, who, m, w, h)?; }
+    if !m.bare { play(p, who, m, w, h)?; } else { goals(p, who, m, w)?; }
     if let Some((at, ps)) = m.ask { ask(&Pen { d: p.d.clone(), w: p.w.clone(), i: p.i.clone(), k: p.k, ps, desk: false }, at, w, h)?; }
     Ok(())
 }
@@ -512,13 +512,14 @@ unsafe fn goals(p: &Pen, who: usize, m: &Model, w: f32) -> Result<f32> {
         p.text(a, x + pad + from, 58.0, l + 6.0, 15.0, true, one.map_or(WHITE, ink))?;
         p.text(&b, x + pad + from, 79.0, l + 6.0, 13.0, false, SOFT)?;
     }
-    let mine: Vec<&Goal> = m.goals.iter().filter(|g| !(m.two && g.shared)).collect();
+    let mine: Vec<&Goal> = m.goals.iter().filter(|g| !(m.two && g.shared) && !(m.bare && g.part < 0)).collect();
     if m.two && mine.is_empty() { return Ok(0.0) }
     let head = if m.two { 8.0 } else { 58.0 };
     let mut l = if m.two { 0.0 } else { (wide(title, 18.0, true)? + 8.0).max(wide(sub, 14.0, false)? + 8.0) };
     for g in &mine { l = l.max(RING + 12.0 + wide(&g.text, 16.0, true)?); }
     let (mw, mh) = (l + 36.0, head + mine.len() as f32 * 40.0 + 8.0);
-    let (x, y) = (if who == 0 { 22.0 } else { w - 22.0 - mw }, 22.0);
+    // (alone it stays clear of the game's own button in that corner)
+    let (x, y) = (if who == 0 { 22.0 } else { w - 22.0 - mw }, if m.bare { 74.0 } else { 22.0 });
     p.block(x, y, mw, mh, 18.0, PANEL)?;
     if !m.two {
         p.text(title, x + 18.0, y + 10.0, l + 6.0, 18.0, true, WHITE)?;
