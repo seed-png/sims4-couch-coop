@@ -15,6 +15,9 @@ pub struct Row { pub id: String, pub label: String, pub off: String, pub inside:
 /// How far something is, in percent; the amount in words; what stands inside the ring
 #[derive(Clone, PartialEq, Default)]
 pub struct Ring { pub part: i32, pub count: String, pub mid: String }
+/// One goal of the story mod: how far (percent), what stands in the ring, its text, and whether both players share it
+#[derive(Clone, PartialEq, Default)]
+pub struct Goal { pub part: i32, pub mid: String, pub text: String, pub shared: bool }
 #[derive(Clone, PartialEq, Default)]
 pub struct Menu { pub title: String, pub text: String, pub rows: Vec<Row>, pub wheel: bool,
     /// a card: the line under its title, what A does, and what B does when that isn't closing it
@@ -48,7 +51,9 @@ pub struct Model { pub name: String, pub mood: String, pub needs: [i32; 6], pub 
     /// asks who holds the only controller: the marked answer, and whether it is a PlayStation one; `bare`: nothing else is drawn
     pub ask: Option<(usize, bool)>, pub bare: bool,
     /// how much higher the floor lies that is looked at than the Sim's
-    pub lift: f32 }
+    pub lift: f32,
+    /// the story mod: its chapter, the line under it, and the goals; always in sight
+    pub tale: [String; 2], pub goals: Vec<Goal> }
 impl Model {
     pub fn read(s: &str) -> Model {
         let mut m = Model { needs: [-1; 6], ..Default::default() };
@@ -71,6 +76,8 @@ impl Model {
                 "E" => if let Some(r) = m.menu.as_mut().and_then(|x| x.rows.last_mut()) { r.pic = g(1).parse().unwrap_or(0); },
                 "W" => if let Some(x) = &mut m.menu { x.wheel = true; },
                 "N" => m.note = g(1),
+                "L" => m.tale = [g(1), g(2)],
+                "K" => m.goals.push(Goal { part: g(1).parse().unwrap_or(0), mid: g(2), text: g(3), shared: g(4) == "1" }),
                 "M" => m.menu = Some(Menu { title: g(1), ..Default::default() }),
                 "T" => if let Some(x) = &mut m.menu { x.text = g(1); },
                 "I" => if let Some(x) = &mut m.menu { x.rows.push(Row { id: g(1), label: g(2), off: g(3), inside: g(4).parse().unwrap_or(0), ring: None, more: String::new(), pic: 0 }); },
@@ -104,7 +111,7 @@ pub fn bar(who: usize, at: [f32; 2], two: bool, wide: f32) -> (Option<usize>, f3
     let w = 1080.0 * wide * if two { 0.5 } else { 1.0 };
     let (x, y) = (at[0] * w - middle(who, two, w) + STEP * 2.0, at[1] * 1080.0);
     let on = (0.0..STEP * 4.0).contains(&x) && y < BAR[1] + 4.0;
-    (on.then_some((x / STEP) as usize), if two { STEP * 1.8 / w } else { 0.0 }, y < 110.0 && (x - STEP * 2.0).abs() < 150.0)
+    (on.then_some((x / STEP) as usize), if two { STEP * 1.8 / w } else { 0.0 }, y < 76.0 && (x - STEP * 2.0).abs() < 150.0)
 }
 pub fn want(p: usize, who: usize, m: &Model, w: u32, h: u32) {
     if !STARTED.swap(true, SeqCst) { std::thread::spawn(|| if let Err(e) = unsafe { work() } { crate::log(&format!("drawing texts: {e:?}")) }); }
@@ -344,17 +351,22 @@ unsafe fn play(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
         p.hints(&v, hx, hy, true)?;
     }
     // the line between the halves
-    if m.two { p.block(if who == 0 { w - 1.5 } else { -1.5 }, 46.0, 3.0, h, 0.0, c(0x0b0f13, 1.0))?; }
+    if m.two { p.block(if who == 0 { w - 1.5 } else { -1.5 }, if m.tale[0].is_empty() { 46.0 } else { 104.0 }, 3.0, h, 0.0, c(0x0b0f13, 1.0))?; }
+    let taken = if m.menu.as_ref().is_some_and(|u| !u.text.is_empty()) { 0.0 } else { goals(p, who, m, w)? };
     // --- time and money
     let [hh, mm, day, speed, money] = m.clock;
     let t = format!("{} {}:{:02} {}", DAYS[day.rem_euclid(7) as usize], (hh + 11) % 12 + 1, mm, if hh < 12 { "AM" } else { "PM" });
     let cash: String = { let d = money.to_string(); let n = d.len(); d.chars().enumerate().flat_map(|(i, c)| (i > 0 && (n - i) % 3 == 0).then_some(',').into_iter().chain([c])).collect() };
-    let all = format!("{t}    \u{a7}{cash}");
-    let l = p.width(&p.layout(&all, 15.0, false, 360.0, 1.0)?)?;
+    let cash = format!("\u{a7}{cash}");
+    let (tl, cl) = (p.width(&p.layout(&t, 15.0, false, 360.0, 1.0)?)?, p.width(&p.layout(&cash, 15.0, false, 360.0, 1.0)?)?);
+    // both ends equally wide, so the buttons stay in the middle; no narrower than any time of day, so nothing jumps
+    let side = tl.max(cl).max(94.0) + 26.0;
     // once for both, across the line between the halves: each half draws its side of it
     let middle = middle(who, m.two, w);
     let from = middle - STEP * 2.0;
-    p.block(from - 45.0, BAR[0], STEP * 4.0 + 90.0, BAR[1] - BAR[0], 17.0, PANEL)?;
+    p.block(from - 45.0 - side, BAR[0], STEP * 4.0 + 90.0 + side * 2.0, BAR[1] - BAR[0], 17.0, PANEL)?;
+    p.text(&t, from - 45.0 - side / 2.0 - tl / 2.0 + 2.0, (BAR[0] + BAR[1]) / 2.0 - 10.5, tl + 6.0, 15.0, false, WHITE)?;
+    p.text(&cash, from + STEP * 4.0 + 45.0 + side / 2.0 - cl / 2.0 - 2.0, (BAR[0] + BAR[1]) / 2.0 - 10.5, cl + 6.0, 15.0, false, WHITE)?;
     // the two buttons for it, always in sight: pause at its end, the next speed at the other
     let y = (BAR[0] + BAR[1]) / 2.0;
     for x in [from - 36.0, from + STEP * 4.0 + 6.0] { p.block(x, y - 11.0, 30.0, 22.0, 7.0, c(0x46525b, 1.0))?; }
@@ -376,21 +388,22 @@ unsafe fn play(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
         if i == 0 { for x in [-5.0, 1.5] { p.block(cx + x, cy - 5.5, 3.5, 11.0, 1.0, ink)?; } }
         else { for k in 0..i { p.sign("\u{F5B0}", cx + (k as f32 - (i as f32 - 1.0) / 2.0) * 8.0, cy, 11.0, ink)?; } }
     }
-    p.block(middle - l / 2.0 - 16.0, 51.0, l + 32.0, 32.0, 16.0, PANEL)?;
-    p.text(&all, middle - l / 2.0, 56.0, l + 6.0, 15.0, false, WHITE)?;
     if !m.note.is_empty() {
         let t = p.layout(&m.note, 16.0, false, 520.0, 3.0)?;
         let mut tm = DWRITE_TEXT_METRICS::default();
         t.GetMetrics(&mut tm)?;
         let (l, tall) = (tm.width / p.k, (tm.height / p.k).min(66.0));
-        let left = if m.both { middle } else { w / 2.0 } - l / 2.0;
-        p.block(left - 20.0, 92.0, l + 40.0, tall + 18.0, 18.0, PANEL)?;
-        p.d.DrawTextLayout(Vector2 { X: left * p.k, Y: 101.0 * p.k }, &t, &p.brush(WHITE)?, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        let mut left = if m.both { middle } else { w / 2.0 } - l / 2.0;
+        // beside the goals, and below the one both share
+        if m.two && !m.both && taken > 0.0 { left = if who == 0 { left.max(taken + 58.0) } else { left.min(w - taken - 58.0 - l) }; }
+        let top = if m.two && !m.tale[0].is_empty() { 112.0 } else { 54.0 };
+        p.block(left - 20.0, top, l + 40.0, tall + 18.0, 18.0, PANEL)?;
+        p.d.DrawTextLayout(Vector2 { X: left * p.k, Y: (top + 9.0) * p.k }, &t, &p.brush(WHITE)?, D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
     if m.call > 0 {
         let t = if m.call == 1 { "Player 2: press       to join" } else { "Controller lost. Press       to carry on" };
         let l = p.width(&p.layout(t, 18.0, true, 500.0, 1.0)?)?;
-        let (bx, by) = ((w - l) / 2.0, 190.0);
+        let (bx, by) = ((w - l) / 2.0, if m.two && taken > 0.0 { 212.0 } else { 152.0 });
         p.block(bx - 20.0, by - 9.0, l + 40.0, 44.0, 22.0, PANEL)?;
         p.text(t, bx, by, l + 6.0, 18.0, true, WHITE)?;
         // the pause button: three lines
@@ -472,6 +485,52 @@ unsafe fn play(p: &Pen, who: usize, m: &Model, w: f32, h: f32) -> Result<()> {
     }
     Ok(())
 }
+/// The goals of the story, always in sight in the outer corner of each half; what both share stands once, under the clock.
+/// Returns how wide the corner's part is.
+unsafe fn goals(p: &Pen, who: usize, m: &Model, w: f32) -> Result<f32> {
+    const RING: f32 = 32.0;
+    let [title, sub] = &m.tale;
+    if title.is_empty() { return Ok(0.0) }
+    let wide = |s: &str, size: f32, bold: bool| -> Result<f32> { p.width(&p.layout(s, size, bold, 300.0, 1.0)?) };
+    let ring = |g: &Goal, x: f32, y: f32| -> Result<()> {
+        if g.part > 0 { p.ring(x, y, RING, g.part as f32 / 100.0, 0x63d471)?; } else { p.ring(x, y, RING, 1.0, 0x4a5a4e)?; }
+        if g.mid.starts_with('\u{e73e}') { return p.sign(&g.mid, x + RING / 2.0, y + RING / 2.0, 14.0, c(0x63d471, 1.0)) }
+        let size = match g.mid.chars().count() { 0 => return Ok(()), 1 | 2 => 14.0, 3 => 11.0, _ => 9.0 };
+        let l = wide(&g.mid, size, true)?;
+        p.text(&g.mid, x + (RING - l) / 2.0, y + RING / 2.0 - size * 0.68, l + 4.0, size, true, WHITE).map(|_| ())
+    };
+    let ink = |g: &Goal| if g.part >= 100 { SOFT } else { WHITE };
+    if m.two {
+        let middle = middle(who, true, w);
+        let one = m.goals.iter().find(|g| g.shared);
+        let (a, b) = (one.map_or(title.as_str(), |g| &g.text), if one.is_some() { format!("{title} \u{b7} {sub}") } else { sub.clone() });
+        let (from, pad) = if one.is_some() { (RING + 12.0, 9.0) } else { (0.0, 20.0) };
+        let l = wide(a, 15.0, true)?.max(wide(&b, 13.0, false)?);
+        let x = middle - (from + l + pad + 20.0) / 2.0;
+        p.block(x, 54.0, from + l + pad + 20.0, 50.0, 25.0, PANEL)?;
+        if let Some(g) = one { ring(g, x + pad, 63.0)?; }
+        p.text(a, x + pad + from, 58.0, l + 6.0, 15.0, true, one.map_or(WHITE, ink))?;
+        p.text(&b, x + pad + from, 79.0, l + 6.0, 13.0, false, SOFT)?;
+    }
+    let mine: Vec<&Goal> = m.goals.iter().filter(|g| !(m.two && g.shared)).collect();
+    if m.two && mine.is_empty() { return Ok(0.0) }
+    let head = if m.two { 8.0 } else { 58.0 };
+    let mut l = if m.two { 0.0 } else { (wide(title, 18.0, true)? + 8.0).max(wide(sub, 14.0, false)? + 8.0) };
+    for g in &mine { l = l.max(RING + 12.0 + wide(&g.text, 16.0, true)?); }
+    let (mw, mh) = (l + 36.0, head + mine.len() as f32 * 40.0 + 8.0);
+    let (x, y) = (if who == 0 { 22.0 } else { w - 22.0 - mw }, 22.0);
+    p.block(x, y, mw, mh, 18.0, PANEL)?;
+    if !m.two {
+        p.text(title, x + 18.0, y + 10.0, l + 6.0, 18.0, true, WHITE)?;
+        p.text(sub, x + 18.0, y + 34.0, l + 6.0, 14.0, false, SOFT)?;
+    }
+    for (i, g) in mine.iter().enumerate() {
+        let yy = y + head + i as f32 * 40.0;
+        ring(g, x + 14.0, yy + 4.0)?;
+        p.text(&g.text, x + 14.0 + RING + 12.0, yy + 9.0, l + 6.0, 16.0, g.part < 100, ink(g))?;
+    }
+    Ok(mw)
+}
 /// The menu in the middle of the whole screen; with two players each half draws its part of it.
 unsafe fn pause(p: &Pen, who: usize, middle: f32, u: &Menu, m: &Model, w: f32, h: f32) -> Result<()> {
     let own = c(COLOR[u.by.unwrap_or(0)], 1.0);
@@ -501,11 +560,11 @@ fn icon(id: &str) -> &'static str {
         "nHunger" => NEEDS[0], "nEnergy" => NEEDS[1], "nBladder" => NEEDS[2], "nHygiene" => NEEDS[3], "nFun" => NEEDS[4], "nSocial" => NEEDS[5],
         "skills" => "\u{1F4C8}", "aims" => "\u{2B50}", "kI" | "kL" | "kJ" | "kR" | "kG" | "kY" => "\u{E7F4}", "phone" => "\u{E8EA}",
         "kM" => "\u{1F5FA}", "kF2" => "\u{1F528}", "k" => "\u{E7F4}", "kESC" => "\u{E713}", "resume" => "\u{E768}", "leave" => "\u{1F6AA}",
-        "bag" => "\u{1F392}", "career" | "xjob" => "\u{1F4BC}", "people" => "\u{1F465}", "simology" => "\u{1F464}", "tale" => "\u{1F4D6}",
+        "bag" => "\u{1F392}", "career" | "xjob" => "\u{1F4BC}", "people" => "\u{1F465}", "simology" => "\u{1F464}", "tale" => "\u{1F4D6}", "taxi" => "\u{1F695}",
         "groups" | "gstart" => "\u{1F91D}", "gend" => "\u{1F44B}", "business" | "xbiz" => "\u{1F3EA}", "xrank" => "\u{2B50}", "xcash" => "\u{1F4B0}", "xpeople" => "\u{1F465}",
         "xlike" => "\u{1F44D}", "xnot" => "\u{1F44E}", "xplus" => "\u{2728}", "xfear" => "\u{1F628}",
         "xage" => "\u{1F382}", "xmood" => "\u{1F3AD}", "xtrait" => "\u{1F9E9}",
-        x if x.starts_with('o') => "\u{1F4E6}", x if x.starts_with('r') => "\u{1F464}", x if x == "gl:1" => "\u{1F464}", x if x == "gl:2" => "\u{1F465}", x if x.starts_with("gl:") => "\u{1F695}", x if x.starts_with("gc") => "\u{1F91D}", x if x.starts_with("b+") => "\u{1F513}", x if x.starts_with("b-") => "\u{1F512}", _ => "\u{E711}",
+        x if x.starts_with('o') => "\u{1F4E6}", x if x.starts_with('r') => "\u{1F464}", x if x == "gl:1" => "\u{1F464}", x if x == "gl:2" => "\u{1F465}", "gl:wake" => "\u{23F0}", x if x.starts_with("gl:") => "\u{1F695}", x if x.starts_with("gc") => "\u{1F91D}", x if x.starts_with("b+") => "\u{1F513}", x if x.starts_with("b-") => "\u{1F512}", _ => "\u{E711}",
     }
 }
 /// The sign of an action.
