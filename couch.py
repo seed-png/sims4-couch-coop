@@ -71,6 +71,7 @@ class Couch:
         self.goal = [None, None]
         self.club = [0, 0]            # the social group each player looks at
         self.busy = False              # a second player is there
+        self.tracks = ['', '']         # the story's goals, always in sight
         self.zone = 0
         self.look = None
         self.arrived = None
@@ -558,7 +559,7 @@ class Couch:
         (_, speed), self.held = self.held, None
         g = services.game_clock_service()
         if g.clock_speed == S.PAUSED: g.set_clock_speed(speed, source=W.GAMEPLAY)
-    CARDS = ('aims', 'skills', 'bag', 'simology', 'people', 'career', 'groups', 'group', 'business', 'tale')
+    CARDS = ('aims', 'skills', 'bag', 'simology', 'people', 'career', 'groups', 'group', 'business', 'tale', 'taxi')
     # any one of these packs is enough: Get Together; Get to Work, Dine Out, Cats & Dogs, For Rent, Businesses & Hobbies
     PACKS = {'groups': ('EP02',), 'business': ('EP01', 'GP03', 'EP04', 'EP15', 'EP18')}
     def owns(self, what):
@@ -572,7 +573,7 @@ class Couch:
         i = self.info(p)
         rows = [['Inventory', 'bag'], ['Skills', 'skills'], ['Career', 'career'], ['Relationships', 'people'], ['Aspiration', 'aims'], ['Simology', 'simology'],
                 ] + [r for r in (['Social groups', 'groups'], ['Owned business', 'business']) if self.owns(r[1])] + [
-                ['Phone', 'phone'], ['Map', 'kM'], ['Build and buy', 'kF2']] + ([['Get A Life!', 'tale']] if self.story() is not None else []) + ([['Leave the game', 'leave']] if p == 1 else [])
+                ['Phone', 'phone'], ['Map', 'kM'], ['Build and buy', 'kF2']] + ([[self.story().entry() if hasattr(self.story(), 'entry') else 'Get A Life!', 'taxi' if self.story().story.on else 'tale']] if self.story() is not None else []) + ([['Leave the game', 'leave']] if p == 1 else [])
         self.round(p, i.first_name if i else '', rows)
     # --- the story mod "Get A Life!" (a mod of its own; without it there is no entry for it)
     def story(self):
@@ -583,7 +584,16 @@ class Couch:
     def tale(self, p):
         s = self.story()
         if s is None: self.menu[p] = None; return
-        self.card(p, 'tale', s.card(self.own[p]))
+        self.card(p, 'taxi' if s.story.on else 'tale', s.card(self.own[p]))
+    taxi = tale
+    def track(self, p):
+        """the goals of the story for one half; the other mod may be newer or older, so its mistakes stay away from ours"""
+        f = getattr(self.story(), 'track', None)
+        if f is None: return ''
+        try: return '\n'.join(f(self.own[p]))
+        except Exception:
+            if not self.tracks[p]: note()
+            return self.tracks[p]
     def goals(self, i):
         """the step of the aspiration a Sim is at: [done, count, target, text] of every goal"""
         t = i.aspiration_tracker
@@ -1071,8 +1081,10 @@ class Couch:
         if self.n % 40 == 9: self.back()
         if self.n % 8 == 2: self.house_view()
         if self.n % 8 == 4: self.state = [self.status(0), self.status(1)]
+        if self.n % 32 == 6: self.tracks = [self.track(0), self.track(1)]
         for p in (0, 1):
             t = [self.state[p], 'H\t' + self.hover[p]]
+            if self.tracks[p]: t.append(self.tracks[p])
             a = self.aim[p]
             if a is not None and a.position is not None: t.append('A\t%f\t%f\t%f' % (a.position.x, a.position.y + (1.0 if a.is_sim else 0.35), a.position.z))
             if self.jump[p]: t.append(self.jump[p])

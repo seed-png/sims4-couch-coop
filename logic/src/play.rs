@@ -41,7 +41,7 @@ pub struct Talk { seen: u32, model: ui::Model, title: String, at: usize, orders:
     calm: bool,
     /// the first row in sight, with a mouse
     top: usize }
-const QUIET: Talk = Talk { seen: 0, model: ui::Model { name: String::new(), mood: String::new(), needs: [-1; 6], doing: vec![], clock: [0; 5], hover: String::new(), note: String::new(), menu: None, at: 0, aim: None, jump: (0, [0.0; 2]), game: None, zone: 0, family: 0, built: false, ask: None, bare: false, desk: false, top: 0, modal: false, asked: false, keys: 0, two: false, hot: [None; 2], both: false, help: false, call: 0, ps: false, lift: 0.0 }, title: String::new(), at: 0, orders: vec![], hover: None, held: None, shown: None, size: (0, 0), jumped: 0, to: None, down: [None; 2], buzz: (0.0, 0.0), aimed: None, goes: None, chose: vec![], coming: None, since: None, lifted: 0.0, top: 0, calm: true };
+const QUIET: Talk = Talk { seen: 0, model: ui::Model { name: String::new(), mood: String::new(), needs: [-1; 6], doing: vec![], clock: [0; 5], hover: String::new(), note: String::new(), menu: None, at: 0, aim: None, jump: (0, [0.0; 2]), game: None, zone: 0, family: 0, built: false, ask: None, bare: false, desk: false, top: 0, modal: false, asked: false, keys: 0, two: false, hot: [None; 2], both: false, help: false, call: 0, ps: false, lift: 0.0, tale: [String::new(), String::new()], goals: vec![] }, title: String::new(), at: 0, orders: vec![], hover: None, held: None, shown: None, size: (0, 0), jumped: 0, to: None, down: [None; 2], buzz: (0.0, 0.0), aimed: None, goes: None, chose: vec![], coming: None, since: None, lifted: 0.0, top: 0, calm: true };
 static TALK: Mutex<[Talk; 2]> = Mutex::new([QUIET; 2]);
 /// Player 2 chose to stop.
 static LEAVE: AtomicBool = AtomicBool::new(false);
