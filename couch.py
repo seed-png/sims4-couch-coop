@@ -70,6 +70,7 @@ class Couch:
         self.said = False
         self.goal = [None, None]
         self.club = [0, 0]            # the social group each player looks at
+        self.busy = False              # a second player is there
         self.zone = 0
         self.look = None
         self.arrived = None
@@ -403,6 +404,7 @@ class Couch:
     # --- what the players want
     def order(self, p, w):
         k, w = w[0], w[1:]
+        if p == 1: self.busy = True
         sim = self.sim(p)
         if sim is None and k not in ('next', 'speed', 'quick', 'pick', 'back', 'cancel', 'stop', 'hover', 'open', 'jump', 'game', 'done', 'wheel', 'menu') and not (k == 'pick' and self.asks[p]): return
         if k == 'hover':
@@ -437,7 +439,16 @@ class Couch:
                 if sim is None:
                     return self.keep(p, (self.SAY[i[1:]], i[1:]))
                 return self.solve(p, sim, i[1:])
-            if i in ('leave', 'resume'): self.menu[p] = None; return
+            if i in ('leave', 'resume'):
+                self.menu[p] = None
+                if i == 'leave' and p == 1:
+                    self.busy = False
+                    if self.story() is not None: self.story().story.leave(self.own[1])
+                return
+            if i[:3] == 'gl:':
+                self.menu[p] = None
+                if self.story() is not None: self.story().picked(i)
+                return
             if i == 'stop': self.menu[p] = None; return self.order(p, ['stop'])
             if i == 'phone': return self.open(p, None, None, True)
             if i in self.CARDS: return self.show_card(p, i)
@@ -547,7 +558,7 @@ class Couch:
         (_, speed), self.held = self.held, None
         g = services.game_clock_service()
         if g.clock_speed == S.PAUSED: g.set_clock_speed(speed, source=W.GAMEPLAY)
-    CARDS = ('aims', 'skills', 'bag', 'simology', 'people', 'career', 'groups', 'group', 'business')
+    CARDS = ('aims', 'skills', 'bag', 'simology', 'people', 'career', 'groups', 'group', 'business', 'tale')
     # any one of these packs is enough: Get Together; Get to Work, Dine Out, Cats & Dogs, For Rent, Businesses & Hobbies
     PACKS = {'groups': ('EP02',), 'business': ('EP01', 'GP03', 'EP04', 'EP15', 'EP18')}
     def owns(self, what):
@@ -561,8 +572,18 @@ class Couch:
         i = self.info(p)
         rows = [['Inventory', 'bag'], ['Skills', 'skills'], ['Career', 'career'], ['Relationships', 'people'], ['Aspiration', 'aims'], ['Simology', 'simology'],
                 ] + [r for r in (['Social groups', 'groups'], ['Owned business', 'business']) if self.owns(r[1])] + [
-                ['Phone', 'phone'], ['Map', 'kM'], ['Build and buy', 'kF2']] + ([['Leave the game', 'leave']] if p == 1 else [])
+                ['Phone', 'phone'], ['Map', 'kM'], ['Build and buy', 'kF2']] + ([['Get A Life!', 'tale']] if self.story() is not None else []) + ([['Leave the game', 'leave']] if p == 1 else [])
         self.round(p, i.first_name if i else '', rows)
+    # --- the story mod "Get A Life!" (a mod of its own; without it there is no entry for it)
+    def story(self):
+        return getattr(sys.modules.get('getalife.game'), 'live', None)
+    def second_here(self):
+        """has a second player done anything since they joined?"""
+        return self.busy
+    def tale(self, p):
+        s = self.story()
+        if s is None: self.menu[p] = None; return
+        self.card(p, 'tale', s.card(self.own[p]))
     def goals(self, i):
         """the step of the aspiration a Sim is at: [done, count, target, text] of every goal"""
         t = i.aspiration_tracker
