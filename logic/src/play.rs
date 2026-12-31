@@ -627,10 +627,11 @@ fn say(i: usize, p: &Player, t: &mut Talk, two: bool, now: Instant, dk: Option<d
 pub unsafe fn paint(chain: &windows::Win32::Graphics::Dxgi::IDXGISwapChain, cams: &[Option<[[f32; 4]; 4]>; 2]) {
     static BEGAN: Mutex<Option<Instant>> = Mutex::new(None);
     let time = BEGAN.lock().unwrap().get_or_insert_with(Instant::now).elapsed().as_secs_f32();
-    let two = TWO.load(Relaxed);
+    let alone = ALONE.load(Relaxed);
+    // (the controllers of both may be gone: one picture, one list)
+    let two = TWO.load(Relaxed) && !alone;
     let owner = if GAME_UI.load(Relaxed) { OWNER.load(Relaxed) } else { 2 };
     let asking = ASKING.load(Relaxed);
-    let alone = ALONE.load(Relaxed);
     if owner > 1 && !ON.load(Relaxed) && !asking && !alone { return }
     let Ok(d) = chain.GetDesc() else { return };
     let (w, h) = (d.BufferDesc.Width, d.BufferDesc.Height);
