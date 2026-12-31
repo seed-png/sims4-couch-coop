@@ -254,7 +254,7 @@ pub unsafe extern "C" fn before(s: P, n: usize) {
     static CAMS: Mutex<[Option<[[f32; 4]; 4]>; 2]> = Mutex::new([None; 2]);
     let mut cams = CAMS.lock().unwrap();
     if side < 2 { cams[side] = Some(twin::camera(side, slot)); }
-    if (play::ON.load(Relaxed) && side < 2) || play::GAME_UI.load(Relaxed) || play::ASKING.load(Relaxed) { play::paint(chain, &cams); }
+    if (play::ON.load(Relaxed) && side < 2) || play::GAME_UI.load(Relaxed) || play::ASKING.load(Relaxed) || play::ALONE.load(Relaxed) { play::paint(chain, &cams); }
     drop(cams);
     LISTS.store(0, Relaxed);
     play::every();

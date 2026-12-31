@@ -47,6 +47,8 @@ static TALK: Mutex<[Talk; 2]> = Mutex::new([QUIET; 2]);
 static LEAVE: AtomicBool = AtomicBool::new(false);
 /// The game's own menus are wanted for a moment.
 pub static GAME_UI: AtomicBool = AtomicBool::new(false);
+/// Nobody holds a controller, but a story runs: its goals stand over the game's own picture.
+pub static ALONE: AtomicBool = AtomicBool::new(false);
 /// Whose the game's own screen is (2 = nobody's in particular, both steer), the key that closes what was opened there,
 /// and the place it was opened in.
 static OWNER: AtomicUsize = AtomicUsize::new(2);
@@ -343,6 +345,8 @@ pub fn every() {
     if a.beat as usize % crate::OFTEN == 1 { log(&format!("in front {} pads {:?} game {game} waiting {}", crate::mouse::front(), a.p.map(|p| p.pad.map(|d| (d.id, d.buttons))), a.waiting)); }
     let ours = !game && !crate::twin::FAIL.load(Relaxed) && a.p.iter().any(|p| p.pad.is_some());
     ON.store(ours, Relaxed);
+    let t = &talk[0].model;
+    ALONE.store(!ours && !game && a.p.iter().all(|p| p.pad.is_none()) && !t.tale[0].is_empty() && link::fresh() && !flat && !t.modal && !t.built, Relaxed);
     crate::mouse::park(ours, dt);
     let any = a.p.iter().any(|p| p.pad.is_some()) || a.spare.is_some();
     desk::mode(if !crate::mouse::front() || !a.p[0].known || !any || crate::twin::FAIL.load(Relaxed) { desk::PASS } else if ours { desk::OURS } else if owner == 1 { desk::OTHER } else { desk::GAME });
@@ -626,7 +630,8 @@ pub unsafe fn paint(chain: &windows::Win32::Graphics::Dxgi::IDXGISwapChain, cams
     let two = TWO.load(Relaxed);
     let owner = if GAME_UI.load(Relaxed) { OWNER.load(Relaxed) } else { 2 };
     let asking = ASKING.load(Relaxed);
-    if owner > 1 && !ON.load(Relaxed) && !asking { return }
+    let alone = ALONE.load(Relaxed);
+    if owner > 1 && !ON.load(Relaxed) && !asking && !alone { return }
     let Ok(d) = chain.GetDesc() else { return };
     let (w, h) = (d.BufferDesc.Width, d.BufferDesc.Height);
     let (each, n) = if two { (w / 2, 2) } else { (w, 1) };
@@ -655,7 +660,8 @@ pub unsafe fn paint(chain: &windows::Win32::Graphics::Dxgi::IDXGISwapChain, cams
             let desk = a.p[i].pad.is_some_and(|d| d.id == desk::DESK);
             m.ask = a.ask.filter(|k| k.up).map(|k| (k.at, ps::is(k.id)));
             if m.ask.is_some() && a.p.iter().all(|p| p.pad.is_none()) { m = ui::Model { ask: m.ask, bare: true, ..Default::default() }; }
-            m.call = if m.ask.is_some() { 0 } else if i == 1 && a.p[1].pad.is_none() { 2 } else if i == 0 && a.waiting && !two { 1 } else { 0 };
+            else if alone { m = ui::Model { tale: m.tale, goals: m.goals, bare: true, ..Default::default() }; }
+            m.call = if m.ask.is_some() || alone { 0 } else if i == 1 && a.p[1].pad.is_none() { 2 } else if i == 0 && a.waiting && !two { 1 } else { 0 };
             if t[i].shown.as_ref() != Some(&m) || t[i].size != (each, h) { ui::want(i, who, &m, each, h); t[i].shown = Some(m); t[i].size = (each, h); }
             paint::Half { x: (each * i as u32) as f32, w: each as f32, at: a.p[i].at, on: owner > 1 && pause.is_none_or(|q| desk && q == i) && a.p[i].pad.is_some() && t[i].model.menu.as_ref().is_none_or(|m| desk && !m.wheel) && hot[i as usize].is_none(), cam: cams[i] }
         }).collect();
