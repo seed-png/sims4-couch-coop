@@ -15,7 +15,7 @@ pub struct Row { pub id: String, pub label: String, pub off: String, pub inside:
 /// How far something is, in percent; the amount in words; what stands inside the ring
 #[derive(Clone, PartialEq, Default)]
 pub struct Ring { pub part: i32, pub count: String, pub mid: String }
-/// One goal of the story mod: how far (percent), what stands in the ring, its text, and whether both players share it
+/// One goal of the story mod: how far (percent; below 0 it is no goal but what Y offers), what stands in the ring, its text, and whether both players share it
 #[derive(Clone, PartialEq, Default)]
 pub struct Goal { pub part: i32, pub mid: String, pub text: String, pub shared: bool }
 #[derive(Clone, PartialEq, Default)]
@@ -526,8 +526,8 @@ unsafe fn goals(p: &Pen, who: usize, m: &Model, w: f32) -> Result<f32> {
     }
     for (i, g) in mine.iter().enumerate() {
         let yy = y + head + i as f32 * 40.0;
-        ring(g, x + 14.0, yy + 4.0)?;
-        p.text(&g.text, x + 14.0 + RING + 12.0, yy + 9.0, l + 6.0, 16.0, g.part < 100, ink(g))?;
+        if g.part < 0 { p.button("Y", x + 19.0, yy + 9.0, 0xf5cf5b)?; } else { ring(g, x + 14.0, yy + 4.0)?; }
+        p.text(&g.text, x + 14.0 + RING + 12.0, yy + 9.0, l + 6.0, 16.0, (0..100).contains(&g.part), if g.part < 0 { SOFT } else { ink(g) })?;
     }
     Ok(mw)
 }
