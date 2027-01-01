@@ -102,7 +102,7 @@ pub const TAG: [f32; 2] = [420.0, 44.0];
 
 /// The four speed buttons stand across the line between the halves: how wide one is, and how high they begin and end.
 const STEP: f32 = 42.0;
-const BAR: [f32; 2] = [12.0, 46.0];
+pub const BAR: [f32; 2] = [12.0, 46.0];
 /// Where the middle of the top is for one half that is `w` wide.
 fn middle(who: usize, two: bool, w: f32) -> f32 { if !two { w / 2.0 } else if who == 0 { w } else { 0.0 } }
 /// The speed button under a pointer, how far the pointer may go past the edge of its half to reach them all, and whether it
