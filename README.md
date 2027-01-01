@@ -12,11 +12,12 @@ Split-screen for two players on one PC, in one running game, each with their own
 |---|---|
 | ![The wheel menu](docs/wheel.jpg) | ![Skills](docs/skills.jpg) |
 | ![Inventory and relationships while the game runs](docs/cards.jpg) | ![The pause menu](docs/pause.jpg) |
-| ![One player downstairs, one upstairs](docs/floors.jpg) | |
+| ![One player downstairs, one upstairs](docs/floors.jpg) | ![Time, speed and money in one bar, with the goals of the story mod](docs/bar.jpg) |
 
 ## What it does
 
 - Left half for player 1, right half for player 2. Each half has its own camera, follows its own Sim and shows the floor that Sim is on.
+- Time, game speed and money stand in one bar at the top middle, for both players.
 - Point and click with the left stick, as you would with a mouse.
 - Player 1 can swap between controller and keyboard and mouse at any time. What you touch is what counts, and the button hints change with it.
 - Each player sees their Sim's needs, mood and action queue, and gets their own menus and questions from the game.
@@ -25,6 +26,7 @@ Split-screen for two players on one PC, in one running game, each with their own
 - Build and buy, the travel map and the game's full pages use the whole screen. Only the controller of the player who asked works in them, and the game waits meanwhile.
 - Look at another floor or change the walls without pausing.
 - Two players can never have the same Sim. If your Sim leaves for work, they stay yours: plan what they do when they are back, or switch to a Sim who is free.
+- Plays the story mod [Get A Life!](https://github.com/seed-png/sims4-get-a-life) for two: each player's goals stay in their corner of the screen.
 - Alone? With one controller the mod gives you the whole screen.
 
 ## What you need

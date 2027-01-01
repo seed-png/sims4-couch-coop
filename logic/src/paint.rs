@@ -109,7 +109,8 @@ pub unsafe fn draw(chain: &IDXGISwapChain, halves: &[Half], bob: Option<[f32; 3]
                     // on the pointer's other side where the half ends
                     let mut px = p.x + p.at[0] * p.w + 20.0 * u;
                     if px + k.used[i] > p.x + p.w - 8.0 * u { px -= k.used[i] + 40.0 * u; }
-                    rect(px.round(), (p.at[1] * h - 22.0 * u).round(), q.0 as f32, q.1 as f32)
+                    // below the bar with time, speed and money, never over it
+                    rect(px.round(), (p.at[1] * h - 22.0 * u).max((ui::BAR[1] + 4.0) * u).round(), q.0 as f32, q.1 as f32)
                 };
                 send(&r);
                 x.PSSetShaderResources(0, Some(&[Some(q.4.clone())]));
