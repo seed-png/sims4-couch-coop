@@ -4,7 +4,7 @@
 
 Split-screen for two players on one PC, in one running game, each with their own Sim. Player 1 uses a controller or keyboard and mouse, player 2 uses a controller.
 
-**Tested on** one PC (Ryzen 7 7800X3D, Radeon RX 7900 GRE, 32 GB RAM) with the Steam version of The Sims 4, 1.130.87.1020, at 2560x1440. It has been played with real controllers on a TV; the menus from 0.2.0 and keyboard and mouse from 0.3.0 were tested in the game with simulated input. Tell us how it goes for you.
+**Tested on** one PC (Ryzen 7 7800X3D, Radeon RX 7900 GRE, 32 GB RAM) with the Steam version of The Sims 4, 1.130.87.1020, at 2560x1440. It has been played with real controllers on a TV, also with expansion packs; the menus from 0.2.0 and keyboard and mouse from 0.3.0 were tested in the game with simulated input. Tell us how it goes for you.
 
 ![Two players in one house](docs/split.jpg)
 
@@ -141,8 +141,9 @@ In build and buy, on the map and in the game's full pages, keyboard and mouse wo
 - Build and buy, the map and the game's other pages use the whole screen, one player at a time.
 - After an update of The Sims 4 the split may not work until the mod is updated. The game then runs as usual and says so once.
 - While the players are on different floors the game runs slower: about 108 instead of 185 pictures a second on the test PC, shared by both halves.
-- The lists for Simology, social groups and owned businesses are new in 0.4.0 and were not yet tried inside the game. Making or changing a group or a business still needs the game's own page (Pause menu > Full game screen).
-- Untested: expansion and other packs (their items may show a plain box instead of a picture), the EA app and Epic versions, other game versions, basements, long evenings, laptops and slower PCs.
+- Making or changing a group or a business still needs the game's own page (Pause menu > Full game screen).
+- Items from packs may show a plain box instead of a picture.
+- Untested: the EA app and Epic versions, other game versions, basements, long evenings, laptops and slower PCs.
 - The older DirectX 9 version of the game doesn't work with it.
 
 ## If something goes wrong
